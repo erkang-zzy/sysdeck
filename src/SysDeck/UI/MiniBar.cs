@@ -34,7 +34,7 @@ namespace SysDeck.UI
         private const float OsdRowLogical = 17f;
         private const float OsdPadY = 7f;
         private const float OsdRightPad = 10f;
-        private const int OsdMaxRows = 4;
+        private const int OsdMaxRows = 5;
         private const float SeparatorWidth = 11f;   // 段间竖线的占位：从 15 收窄，给温度腾地方
         private const float ExtraGap = 2f;          // 负载和温度之间的空隙（贴着一点，别把段撑宽）
 
@@ -466,7 +466,7 @@ namespace SysDeck.UI
         private System.Collections.Generic.List<int> OsdRowIndices()
         {
             var rows = new System.Collections.Generic.List<int>(OsdMaxRows);
-            string[] priority = { "CPU", "GPU", "内存", "FPS" };
+            string[] priority = { "CPU", "GPU", "显存", "内存", "FPS" };
 
             foreach (var key in priority)
             {

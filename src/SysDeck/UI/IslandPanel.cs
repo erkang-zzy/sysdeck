@@ -107,7 +107,7 @@ namespace SysDeck.UI
 
         private readonly MainForm _main;
         private readonly List<Chip> _chips = new();
-        private readonly RectangleF[] _chipRects = new RectangleF[7];
+        private readonly RectangleF[] _chipRects = new RectangleF[8];
         private readonly RectangleF[] _segRects = new RectangleF[3];
 
         private readonly Font _fTitle = new("Noto Sans SC Medium", 8.8f, FontStyle.Bold);
@@ -212,6 +212,7 @@ namespace SysDeck.UI
             _chips.Add(new Chip("cpu", "CPU", () => st.ShowCpu, v => _main.SetDisplayOption("cpu", v)));
             _chips.Add(new Chip("gpu", "GPU", () => st.ShowGpu, v => _main.SetDisplayOption("gpu", v)));
             _chips.Add(new Chip("ram", "内存占用", () => st.ShowRam, v => _main.SetDisplayOption("ram", v)));
+            _chips.Add(new Chip("vram", "显存占用", () => st.ShowVram, v => _main.SetDisplayOption("vram", v)));
             _chips.Add(new Chip("net", "网络流量", () => st.ShowNetwork, v => _main.SetDisplayOption("net", v)));
             _chips.Add(new Chip("disk", "磁盘占用", () => st.ShowDisk, v => _main.SetDisplayOption("disk", v)));
             _chips.Add(new Chip("fps", "FPS 帧率", () => st.ShowFps, v => _main.SetDisplayOption("fps", v)));
@@ -364,7 +365,7 @@ namespace SysDeck.UI
 
             DrawDivider(g, Sep1Y, pal);
 
-            // 显示内容：7 个勾选块，三列
+            // 显示内容：8 个勾选块，三列
             TextOut(g, "显示内容", _fSection, pal.TextMuted, new RectangleF(PadX, Sec1Top, 200f, 14f));
             for (var i = 0; i < _chips.Count; i++) DrawChip(g, i, pal);
 

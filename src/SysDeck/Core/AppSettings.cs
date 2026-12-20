@@ -29,6 +29,8 @@ namespace SysDeck.Core
         public bool ShowCpu { get; set; } = true;
         public bool ShowGpu { get; set; } = true;
         public bool ShowRam { get; set; } = true;
+        /// <summary>显存占用：小长条和游戏内 OSD 共用这一个开关。</summary>
+        public bool ShowVram { get; set; } = true;
         public bool ShowNetwork { get; set; } = true;
         public bool ShowDisk { get; set; } = true;
         public bool ShowThreads { get; set; } = true;
@@ -88,6 +90,7 @@ namespace SysDeck.Core
                         case "ShowCpu": if (isBool) settings.ShowCpu = raw == "true"; break;
                         case "ShowGpu": if (isBool) settings.ShowGpu = raw == "true"; break;
                         case "ShowRam": if (isBool) settings.ShowRam = raw == "true"; break;
+                        case "ShowVram": if (isBool) settings.ShowVram = raw == "true"; break;
                         case "ShowNetwork": if (isBool) settings.ShowNetwork = raw == "true"; break;
                         case "ShowDisk": if (isBool) settings.ShowDisk = raw == "true"; break;
                         case "ShowThreads": if (isBool) settings.ShowThreads = raw == "true"; break;
@@ -148,6 +151,7 @@ namespace SysDeck.Core
                 json.Append("  \"ShowCpu\": ").Append(ShowCpu ? "true" : "false").Append(",\n");
                 json.Append("  \"ShowGpu\": ").Append(ShowGpu ? "true" : "false").Append(",\n");
                 json.Append("  \"ShowRam\": ").Append(ShowRam ? "true" : "false").Append(",\n");
+            json.Append("  \"ShowVram\": ").Append(ShowVram ? "true" : "false").Append(",\n");
                 json.Append("  \"ShowNetwork\": ").Append(ShowNetwork ? "true" : "false").Append(",\n");
                 json.Append("  \"ShowDisk\": ").Append(ShowDisk ? "true" : "false").Append(",\n");
                 json.Append("  \"ShowThreads\": ").Append(ShowThreads ? "true" : "false").Append(",\n");

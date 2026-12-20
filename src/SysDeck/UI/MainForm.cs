@@ -322,6 +322,8 @@ namespace SysDeck.UI{
                  break;
                  case "ram": _settings.ShowRam = value;
                  break;
+                 case "vram": _settings.ShowVram = value;
+                 break;
                  case "net": _settings.ShowNetwork = value;
                  break;
                  case "disk": _settings.ShowDisk = value;
@@ -779,6 +781,16 @@ namespace SysDeck.UI{
              if (_settings.ShowRam) {
                  items.Add($"内存 {RamPercent}%");
                  max.Add("内存 888%");
+                 PushNoTemp(ext, extMax);
+                 
+            }
+             if (_settings.ShowVram) {
+                 var ok = m != null && !m.GpuStale && m.VramTotalMb > 1f;
+                 var vram = m;
+                 items.Add(ok
+                     ? $"显存 {vram!.VramUsedMb / 1024f:0.0}/{vram.VramTotalMb / 1024f:0}G"
+                     : "显存 --");
+                 max.Add("显存 88.8/88G");
                  PushNoTemp(ext, extMax);
                  
             }
