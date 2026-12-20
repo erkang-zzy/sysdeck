@@ -52,19 +52,6 @@
 - .NET Framework 4.8（Win10 1809 起系统自带）
 - 任务栏透明需要注入 explorer，不想用可以不注入，其余功能不受影响
 
-## 构建
-
-```powershell
-dotnet build src\SysDeck\SysDeck.csproj -c Release
-
-# 任务栏注入 DLL，需要 VS2022 BuildTools
-powershell -File src\SysDeckTap\build.ps1
-```
-
-产物在 `src\SysDeck\bin\Release\net48\SysDeck.exe`（单文件，约 3.7 MB）。编译前先 `Stop-Process -Name SysDeck -Force`，否则 exe 被占用会覆盖失败。
-
-配置在 `%APPDATA%\SysDeck\settings.json`。改过界面后跑一次 `SysDeck.exe --selftest`，或用 `SysDeck.exe --snapshot %TEMP%\snap` 导出一组界面图与几何数据核对。
-
 ## 已知限制
 
 - 风扇转速：本机联想 LNVNB161216 没有 SuperIO、EC 也不暴露，界面固定显示 `--`，换开放 SuperIO 的机器才有数
