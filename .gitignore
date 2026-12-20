@@ -20,3 +20,6 @@ keys/
 # os
 Thumbs.db
 desktop.ini
+
+# 本地截图产物，不纳入仓库
+tools/M0/out/
