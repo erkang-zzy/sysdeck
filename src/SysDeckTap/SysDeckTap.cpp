@@ -234,8 +234,11 @@ class TapSite : public IObjectWithSite, public IVisualTreeServiceCallback2
     // 在 XAML 线程上把当前档位重新刷到任务栏背景上
     void ApplyModeNow()
     {
-        if (_fillHandle) ApplyToShape(_fillHandle, L"BackgroundFill");
-        if (_strokeHandle) ApplyToShape(_strokeHandle, L"BackgroundStroke");
+        // 优先打在留住的节点对象上；没有对象时才退回按句柄找
+        if (_fillShape) ApplyShape(_fillShape, L"BackgroundFill");
+        else if (_fillHandle) ApplyToHandle(_fillHandle, L"BackgroundFill");
+        if (_strokeShape) ApplyShape(_strokeShape, L"BackgroundStroke");
+        else if (_strokeHandle) ApplyToHandle(_strokeHandle, L"BackgroundStroke");
     }
 
     ICoreDispatcher* Dispatcher() const { return _dispatcher; }
@@ -281,13 +284,23 @@ class TapSite : public IObjectWithSite, public IVisualTreeServiceCallback2
         if (isFillName && type && lstrcmpW(type, L"Windows.UI.Xaml.Shapes.Rectangle") == 0)
         {
             if (!_bgGrid) _bgGrid = relation.Parent;   // 子节点先到也不影响
-            if (lstrcmpW(name, L"BackgroundFill") == 0) _fillHandle = element.Handle;
+            const bool isFill = lstrcmpW(name, L"BackgroundFill") == 0;
+            if (isFill) _fillHandle = element.Handle;
             else _strokeHandle = element.Handle;
             Log(L"记下 %s h=%08X%08X", name,
                 (unsigned)(element.Handle >> 32), (unsigned)element.Handle);
 
+            // 句柄只在诊断会话有效，过一阵就取不到对象了（E_ELEMENT_NOT_FOUND → 换档静默失败）。
+            // 所以在这里就把节点对象本身留住：我们持着引用，任务栏那条矩形就不会消失，之后换档直接打在对象上。
+            auto* shape = ResolveShape(element.Handle, name);
+            if (shape)
+            {
+                if (isFill) { if (_fillShape) ((IUnknown*)_fillShape)->Release(); _fillShape = shape; }
+                else { if (_strokeShape) ((IUnknown*)_strokeShape)->Release(); _strokeShape = shape; }
+            }
+
             // 还没到 ready 就只记 handle，等监视线程到点再统一刷
-            if (g_ready) ApplyToShape(element.Handle, name);
+            if (g_ready && shape) ApplyShape(shape, name);
         }
         return S_OK;
     }
@@ -456,20 +469,10 @@ private:
         return brush;
     }
 
-    // 对 BackgroundFill / BackgroundStroke 应用当前档位
-    void ApplyToShape(InstanceHandle h, const wchar_t* tag)
+    // 对 BackgroundFill / BackgroundStroke 应用当前档位（直接打在对象上，不依赖诊断句柄）
+    void ApplyShape(ABI::Windows::UI::Xaml::Shapes::IShape* shape, const wchar_t* tag)
     {
-        if (!_diag) return;
-        IInspectable* insp = nullptr;
-        HRESULT hr = _diag->GetIInspectableFromHandle(h, &insp);
-        if (FAILED(hr) || !insp) { Log(L"[%s] 取对象失败 hr=0x%08X", tag, hr); return; }
-
-        ABI::Windows::UI::Xaml::Shapes::IShape* shape = nullptr;
-        hr = insp->QueryInterface(__uuidof(ABI::Windows::UI::Xaml::Shapes::IShape), (void**)&shape);
-        if (FAILED(hr) || !shape) { Log(L"[%s] QI IShape 失败 hr=0x%08X", tag, hr); insp->Release(); return; }
-
-        if (lstrcmpW(tag, L"BackgroundFill") == 0) _fillHandle = h;
-        else if (lstrcmpW(tag, L"BackgroundStroke") == 0) _strokeHandle = h;
+        if (!shape) return;
 
         // 第一次见到时记下原生刷子，供"关闭"档 / 显示细线时还原
         bool isStroke = lstrcmpW(tag, L"BackgroundStroke") == 0;
@@ -497,6 +500,7 @@ private:
         // 细线开关：显示=保留原生那条，隐藏=上面那条线刷成空
         if (InterlockedExchange(&g_modeDirty, 0) == 1) ReadModeFromDisk();
 
+        HRESULT hr;
         if (lstrcmpW(g_mode, L"off") == 0 || (isStroke && g_showLine))
         {
             hr = shape->put_Fill(isStroke ? _origStroke : _origFill);
@@ -526,9 +530,33 @@ private:
             hr = shape->put_Fill(nullptr);
             Log(L"[%s] 档位 clear -> put_Fill(nullptr) hr=0x%08X", tag, hr);
         }
+    }
 
+    /// <summary>按句柄拿一次对象再套档位（老路径，句柄失效时返回空）。</summary>
+    void ApplyToHandle(InstanceHandle h, const wchar_t* tag)
+    {
+        ABI::Windows::UI::Xaml::Shapes::IShape* shape = ResolveShape(h, tag);
+        if (!shape) return;
+        ApplyShape(shape, tag);
         shape->Release();
+    }
+
+    /// <summary>
+    /// 句柄只在诊断会话里有效：explorer 跑一会儿之后再拿句柄就取不到对象（E_ELEMENT_NOT_FOUND），
+    /// 于是换档全部静默失败——用户看到的就是"点了没反应"。所以抓到节点时就把对象本身留住。
+    /// </summary>
+    ABI::Windows::UI::Xaml::Shapes::IShape* ResolveShape(InstanceHandle h, const wchar_t* tag)
+    {
+        if (!_diag) { Log(L"[%s] 没有 IXamlDiagnostics，取不到对象", tag); return nullptr; }
+        IInspectable* insp = nullptr;
+        HRESULT hr = _diag->GetIInspectableFromHandle(h, &insp);
+        if (FAILED(hr) || !insp) { Log(L"[%s] 取对象失败 hr=0x%08X", tag, hr); return nullptr; }
+
+        ABI::Windows::UI::Xaml::Shapes::IShape* shape = nullptr;
+        hr = insp->QueryInterface(__uuidof(ABI::Windows::UI::Xaml::Shapes::IShape), (void**)&shape);
         insp->Release();
+        if (FAILED(hr) || !shape) { Log(L"[%s] QI IShape 失败 hr=0x%08X", tag, hr); return nullptr; }
+        return shape;
     }
 
     LONG _ref;
@@ -546,6 +574,8 @@ private:
     ICoreDispatcher* _dispatcher = nullptr;
     InstanceHandle _fillHandle = 0;
     InstanceHandle _strokeHandle = 0;
+    ABI::Windows::UI::Xaml::Shapes::IShape* _fillShape = nullptr;
+    ABI::Windows::UI::Xaml::Shapes::IShape* _strokeShape = nullptr;
 };
 
 // ---------------- 档位监视：文件一变就在 XAML 线程上重新刷 ----------------

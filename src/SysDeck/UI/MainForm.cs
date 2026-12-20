@@ -1527,10 +1527,13 @@ namespace SysDeck.UI{
         internal void SetTaskbarGlass(int mode)
         {
             if (mode < 0 || mode > 3) mode = 0;
+            Core.Diag.Write($"SetTaskbarGlass({mode}) 进入 TestMode={TestMode}");
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             _settings.TaskbarGlassMode = mode;
             _settings.TaskbarEnabled = true;
             _settings.Save();
             if (!TestMode) TaskbarState.ApplyNow(_settings);
+            Core.Diag.Write($"SetTaskbarGlass({mode}) 完成 {Core.Diag.Ms(sw)}ms 当前档位={_settings.TaskbarGlassMode}");
         }
 
         /// <summary>设置页里那个「关」：只关外观，不动总开关里的细线等其它设置。</summary>
@@ -1568,9 +1571,12 @@ namespace SysDeck.UI{
 
         internal void SetTaskbarStateMode(TbState state, int mode)
         {
+            Core.Diag.Write($"SetTaskbarStateMode({state},{mode}) 进入 TestMode={TestMode}");
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             TaskbarState.SetOverride(_settings, state, mode);
             _settings.Save();
             if (!TestMode) TaskbarState.ApplyNow(_settings);
+            Core.Diag.Write($"SetTaskbarStateMode({state},{mode}) 完成 {Core.Diag.Ms(sw)}ms");
         }
         // ---------- 自更新 ----------        
         private bool _updateBusy;

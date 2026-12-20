@@ -121,6 +121,13 @@ namespace SysDeck
                 return;
             }
 
+            if (args.Length > 1 && args[0] == "--tbtest")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("tbtest", args[1], d => { RunTaskbarClickTest(d); return 0; }));
+                return;
+            }
+
             if (args.Length > 1 && args[0] == "--menutest")
             {
                 if (!RequireTempDir(args[1])) return;
@@ -959,9 +966,115 @@ namespace SysDeck
 
 
         /// <summary>
-        /// 任务栏档位自检：按当前设置算一遍有效档位，逐档切一遍，把档位文件内容打出来。
-        /// 只在临时目录里跑，用来确认「设置 → 档位文件 → DLL」这条链没断。
+        /// 任务栏外观这条链的自检（正常模式跑）：
+        /// ① 托盘菜单「任务栏透明 → 在桌面时 → 全透明」真点一下，看设置改没改、菜单收没收、卡了多少毫秒；
+        /// ② 设置页面板里「任务栏」四档真点一下，同样看设置和耗时。
         /// </summary>
+        private static void RunTaskbarClickTest(string dir)
+        {
+            AppInit.Init();
+            var log = new System.Text.StringBuilder();
+            MainForm.TestMode = false;
+
+            using var main = new MainForm();
+            main.ShowInTaskbar = false;
+            main.Show();
+            for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            // ---------- ① 托盘菜单三级（照真实位置：屏幕右下角弹出来） ----------
+            var menu = main.TrayMenu;
+            var wa = Screen.PrimaryScreen!.WorkingArea;
+            menu.Show(new Point(wa.Right - 60, wa.Bottom - 40));
+            for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            var tb = menu.Items.OfType<ToolStripMenuItem>().First(it => it.Text.Contains("任务栏"));
+            tb.ShowDropDown();
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            var desk = tb.DropDownItems.OfType<ToolStripMenuItem>()
+                .First(it => it.Text.Contains("在桌面") && !it.Text.Contains("当前"));
+            desk.ShowDropDown();
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            var clear = desk.DropDownItems.OfType<ToolStripMenuItem>().First(it => it.Text.Contains("全透明"));
+            var hitPoint = new Point(
+                desk.DropDown.Left + clear.Bounds.Left + clear.Bounds.Width / 2,
+                desk.DropDown.Top + clear.Bounds.Top + clear.Bounds.Height / 2);
+            log.AppendLine($"三级项「全透明」屏幕点 {hitPoint}，点上是谁：{WhoIsAt(hitPoint, desk.DropDown.Handle)}");
+
+            var before = main.Settings.TbOnDesktop;
+            var sw = Stopwatch.StartNew();
+            MouseClickAt(hitPoint.X, hitPoint.Y, 60);
+            var clickMs = sw.ElapsedMilliseconds;
+            for (var i = 0; i < 25; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            log.AppendLine($"点完 {clickMs}ms：TbOnDesktop {before} → {main.Settings.TbOnDesktop}，菜单还开着={menu.Visible}");
+            log.AppendLine($"残留检查：一级={menu.Visible} 二级={tb.DropDown.Visible} 三级={desk.DropDown.Visible}");
+
+            // 探针：由测试程序自己再关一次，看 WinForms 到底能不能关掉（能 → 说明点击回调里的关闭被吞了）
+            menu.Close();
+            for (var i = 0; i < 15; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            log.AppendLine($"程序自己关闭后：一级={menu.Visible} 二级={tb.DropDown.Visible} 三级={desk.DropDown.Visible}");
+
+            menu.Close();
+            for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            // ---------- ② 设置页面板里的任务栏四档 ----------
+            main.ShowSettingsPanel();
+            for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            var panel = FindFormOfType<UI.IslandPanel>();
+            if (panel == null) { log.AppendLine("面板没开出来"); File.WriteAllText(Path.Combine(dir, "tbtest.log"), log.ToString()); return; }
+
+            var s = panel.ClientSize.Width / 352f;
+            var segRect = typeof(UI.IslandPanel).GetMethod("TbSegRect",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            var seg = (RectangleF)segRect!.Invoke(null, new object[] { 1 })!;   // 1 = 全透明
+            var segPoint = new Point(
+                panel.Bounds.Left + (int)((seg.X + seg.Width / 2f) * s),
+                panel.Bounds.Top + (int)((seg.Y + seg.Height / 2f) * s));
+            log.AppendLine($"任务栏「全透明」屏幕点 {segPoint}，点上是谁：{WhoIsAt(segPoint, panel.Handle)}");
+
+            var mode0 = main.Settings.TaskbarGlassMode;
+            var sw2 = Stopwatch.StartNew();
+            MouseClickAt(segPoint.X, segPoint.Y, 60);
+            var clickMs2 = sw2.ElapsedMilliseconds;
+            for (var i = 0; i < 25; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            log.AppendLine($"点完 {clickMs2}ms：TaskbarGlassMode {mode0} → {main.Settings.TaskbarGlassMode}，面板还开着={panel.Visible}");
+
+            // 端到端：切换后面板选中的档位对不对，任务栏像素有没有真变
+            for (var i = 0; i < 4; i++)
+            {
+                var r = (RectangleF)segRect.Invoke(null, new object[] { i })!;
+                var p = new Point(
+                    panel.Bounds.Left + (int)((r.X + r.Width / 2f) * s),
+                    panel.Bounds.Top + (int)((r.Y + r.Height / 2f) * s));
+                MouseClickAt(p.X, p.Y, 50);
+                for (var i2 = 0; i2 < 20; i2++) { Application.DoEvents(); Thread.Sleep(10); }
+                Thread.Sleep(400);
+                Application.DoEvents();
+                log.AppendLine($"点「{Core.TaskbarGlass.NameOf(i)}」→ 设置={main.Settings.TaskbarGlassMode} 任务栏像素={SampleTaskbarPixel()}");
+            }
+
+            File.WriteAllText(Path.Combine(dir, "tbtest.log"), log.ToString());
+        }
+
+
+        /// <summary>取任务栏上固定一点的颜色，用来看档位到底有没有生效。</summary>
+        private static string SampleTaskbarPixel()
+        {
+            try
+            {
+                var b = Screen.PrimaryScreen!.Bounds;
+                using var bmp = new Bitmap(1, 1);
+                using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(300, b.Height - 12, 0, 0, new Size(1, 1));
+                var c = bmp.GetPixel(0, 0);
+                return $"{c.R},{c.G},{c.B}";
+            }
+            catch (Exception ex)
+            {
+                return "取样失败 " + ex.GetType().Name;
+            }
+        }
+
         private static int RunTaskbarProbe(string dir)
         {
             var cfg = Core.AppSettings.Load();

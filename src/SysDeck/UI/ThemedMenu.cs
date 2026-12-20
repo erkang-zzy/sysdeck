@@ -117,7 +117,17 @@ namespace SysDeck.UI
             var item = new ToolStripMenuItem(text) { Padding = new Padding(2, 4, 2, 4) };
             item.Click += (_, _) =>
             {
-                action();
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                Core.Diag.Write($"菜单点击「{item.Text.Trim()}」");
+                try
+                {
+                    action();
+                }
+                catch (Exception ex)
+                {
+                    Core.Diag.Write($"菜单点击「{item.Text.Trim()}」抛异常：{ex.GetType().Name} {ex.Message}");
+                }
+                Core.Diag.Write($"菜单点击「{item.Text.Trim()}」动作完成 {Core.Diag.Ms(sw)}ms");
                 CloseRoot(item);
             };
             return item;
@@ -224,12 +234,88 @@ namespace SysDeck.UI
 
         private static void CloseRoot(ToolStripItem item)
         {
-            ToolStripDropDown? drop = item.Owner as ToolStripDropDown;
-            while (drop != null)
+            var chain = new System.Collections.Generic.List<ToolStripDropDown>();
+            for (var drop = item.Owner as ToolStripDropDown; drop != null; drop = drop.OwnerItem?.Owner as ToolStripDropDown)
+                chain.Add(drop);
+
+            var root = chain.Count > 0 ? chain[chain.Count - 1] as ContextMenuStrip : null;
+
+            // 子下拉窗（尤其正开着的那几级）先直接隐身，再关根菜单：
+            // 只 Close 根时 WinForms 常把这些子窗留在屏幕上，之后它们变成拦点击的"挡板"，
+            // 用户看到的就是"菜单卡死、点哪儿都没反应"。收完再补两轮延迟复查，防止被重开。
+            HideDropdowns(chain, chain.Count - 1);
+
+            try
             {
-                if (drop is ContextMenuStrip menu) { menu.Close(); return; }
-                drop = drop.OwnerItem?.Owner as ToolStripDropDown;
+                if (root != null) root.Close(ToolStripDropDownCloseReason.ItemClicked);
+                else if (chain.Count == 1) chain[0].Close(ToolStripDropDownCloseReason.ItemClicked);
             }
+            catch { }
+
+            // 这一次点击还在 WinForms 的菜单吸管里，很多关闭会被吞掉；
+            // 等输入处理彻底结束后（60ms 后）再确认一遍，那时关得掉。
+            ArmSweep(chain, root);
+        }
+
+        private static System.Windows.Forms.Timer? _sweepTimer;
+
+        private static void ArmSweep(System.Collections.Generic.List<ToolStripDropDown> chain, ContextMenuStrip? root)
+        {
+            _sweepTimer?.Stop();
+            _sweepTimer?.Dispose();
+            var timer = new System.Windows.Forms.Timer { Interval = 60 };
+            _sweepTimer = timer;
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                timer.Dispose();
+                if (ReferenceEquals(_sweepTimer, timer)) _sweepTimer = null;
+                HideDropdowns(chain, chain.Count);
+                if (root != null && root.Visible)
+                {
+                    try { root.Close(ToolStripDropDownCloseReason.ItemClicked); } catch { }
+                }
+                Core.Diag.Write($"菜单收起复查：链长={chain.Count} 残留=" +
+                    System.Linq.Enumerable.Count(chain, d => d.Visible));
+            };
+            timer.Start();
+        }
+
+        /// <summary>把下拉窗真的从屏幕上去掉：先按到可见性，不行就直接走 Win32 藏窗口。</summary>
+        private static void HideDropdowns(System.Collections.Generic.List<ToolStripDropDown> chain, int count)
+        {
+            for (var i = 0; i < count && i < chain.Count; i++)
+            {
+                var drop = chain[i];
+                try { drop.Visible = false; } catch { }
+                if (!drop.Visible) continue;
+                try { drop.Close(ToolStripDropDownCloseReason.ItemClicked); } catch { }
+                if (!drop.Visible) continue;
+                try
+                {
+                    if (drop.IsHandleCreated) ShowWindow(drop.Handle, SwHide);
+                }
+                catch { }
+            }
+        }
+
+        private const int SwHide = 0;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int cmd);
+
+        /// <summary>推迟一拍再确认一遍：还有没收回的直接隐身，绝不把挡板留在屏幕上。</summary>
+        private static void Sweep(System.Collections.Generic.List<ToolStripDropDown> chain, ContextMenuStrip? root)
+        {
+            HideDropdowns(chain, chain.Count);
+
+            if (root != null && root.Visible)
+            {
+                try { root.Close(ToolStripDropDownCloseReason.ItemClicked); } catch { }
+            }
+
+            Core.Diag.Write($"菜单收起：链长={chain.Count} 首轮残留=" +
+                System.Linq.Enumerable.Count(chain, d => d.Visible));
         }
 
         /// <summary>「主题」子菜单：三套主题，当前那套前面打勾，换完立刻生效。</summary>
