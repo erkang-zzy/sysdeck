@@ -404,7 +404,7 @@ namespace SysDeck.UI
 
             // 任务栏：关 / 全透明 / 模糊 / 亚克力
             TextOut(g, "任务栏", _fSection, pal.TextMuted, new RectangleF(PadX, TbTitleTop, 200f, 14f));
-            var tbHint = _main.TaskbarHint();
+            var tbHint = TaskbarGlass.Supported ? _main.TaskbarHint() : "仅 Win11 支持";
             if (tbHint.Length > 0)
                 TextOut(g, tbHint, _fVersion, pal.TextFaint,
                     new RectangleF(WidthLogical - PadX - RailWidth - 6f - 190f, TbTitleTop, 190f, 14f), ContentAlignment.TopRight);
@@ -618,19 +618,21 @@ namespace SysDeck.UI
             }
         }
 
-        /// <summary>任务栏外观：四格分段（关 / 全透明 / 模糊 / 亚克力）。</summary>
+        /// <summary>任务栏外观：四格分段（关 / 全透明 / 模糊 / 亚克力）。Win10 上整排灰掉不可点。</summary>
         private void DrawTaskbarSegments(Graphics g, Palette pal)
         {
+            var supported = TaskbarGlass.Supported;
             var current = _main.Settings.TaskbarGlassMode;
             for (var i = 0; i < 4; i++)
             {
                 var rect = _tbSegRects[i];
-                var selected = current == i;
-                var lit = _hover == HitTaskbarBase + i;
+                var selected = supported && current == i;
+                var lit = supported && _hover == HitTaskbarBase + i;
 
-                DrawEmboss(g, rect, 8f, pal, lit, true, selected ? pal.Accent : (Color?)null);
-                TextOut(g, TaskbarGlass.NameOf(i), _fChip, selected ? pal.AccentText : pal.ChipText,
-                    rect, ContentAlignment.MiddleCenter);
+                DrawEmboss(g, rect, 8f, pal, lit, supported, selected ? pal.Accent : (Color?)null);
+
+                var textColor = !supported ? pal.TextFaint : selected ? pal.AccentText : pal.ChipText;
+                TextOut(g, TaskbarGlass.NameOf(i), _fChip, textColor, rect, ContentAlignment.MiddleCenter);
             }
         }
 
@@ -763,8 +765,10 @@ namespace SysDeck.UI
                 if (SettingCellRect(i).Contains(point)) return SettingHit(i);
             for (var i = 0; i < 3; i++)
                 if (_segRects[i].Contains(point)) return HitThemeBase + i;
-            for (var i = 0; i < 4; i++)
-                if (_tbSegRects[i].Contains(point)) return HitTaskbarBase + i;
+            // 任务栏四档：不支持的机器上直接不算热区（不亮、不出现手形、点了也没反应）
+            if (TaskbarGlass.Supported)
+                for (var i = 0; i < 4; i++)
+                    if (_tbSegRects[i].Contains(point)) return HitTaskbarBase + i;
 
             // 自动清理：开关 + 阈值/间隔各三块
             if (AutoSwitchRect.Contains(point)) return HitAutoClean;
@@ -919,6 +923,7 @@ namespace SysDeck.UI
 
             if (hit >= HitTaskbarBase && hit < HitTaskbarBase + 4)
             {
+                if (!TaskbarGlass.Supported) return;   // 双保险：热区已经挡掉，这里再挡一次
                 _main.SetTaskbarGlass(hit - HitTaskbarBase);
                 Render();
                 return;

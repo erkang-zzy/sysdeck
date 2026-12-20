@@ -32,6 +32,14 @@ namespace SysDeck
 
             MainForm.TestMode = args.Length > 0 && args[0].StartsWith("--");
 
+            // --fakeoldos：把本机伪装成 Win10 来验「任务栏透明仅 Win11」这条门槛。
+            // 不用环境变量传，是因为程序要提权，UAC 拉起的新进程不继承父进程环境变量（实测失效）。
+            if (Array.IndexOf(args, "--fakeoldos") >= 0)
+            {
+                Environment.SetEnvironmentVariable("SYSDeck_FAKE_OLDOS", "1");
+                args = Array.FindAll(args, a => a != "--fakeoldos");
+            }
+
             // 自更新：旧进程带参拉起本程序，等它退干净后原位替换，替换/启动失败自动回滚
             if (args.Length >= 3 && args[0] == "--apply-update")
             {
@@ -1029,6 +1037,77 @@ namespace SysDeck
 
 
         /// <summary>
+        /// --fakeoldos 专用：验「任务栏透明仅 Win11」这道硬闸到底挡住了没有。
+        /// 该挡的四处：托盘菜单项灰掉、面板四档不算热区、点了不写盘不改像素、不往本机生成新 DLL。
+        /// </summary>
+        private static void RunFakeOldOsCheck(MainForm main, System.Text.StringBuilder log, string dir)
+        {
+            var allOk = true;
+
+            var tray = main.TrayMenu.Items.OfType<ToolStripMenuItem>()
+                .FirstOrDefault(it => it.Text.Contains("任务栏"));
+            var trayOk = tray != null && !tray.Enabled && tray.Text.Contains("Win11");
+            allOk &= trayOk;
+            log.AppendLine("① 托盘菜单任务栏项：" +
+                (tray == null ? "没找到" : $"“{tray.Text}” Enabled={tray.Enabled}") +
+                $" → {(trayOk ? "PASS" : "FAIL")}");
+
+            var dllDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SysDeck", "tap");
+            var dllBefore = Directory.Exists(dllDir)
+                ? Directory.GetFiles(dllDir, "*.dll").Length : 0;
+            var modeBefore = main.Settings.TaskbarGlassMode;
+            var pxBefore = SampleTaskbarPixel();
+
+            main.ShowSettingsPanel();
+            for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            var panel = FindFormOfType<UI.IslandPanel>();
+            if (panel == null)
+            {
+                log.AppendLine("② 设置面板没开出来 → FAIL");
+                File.WriteAllText(Path.Combine(dir, "tbtest.log"), log.ToString());
+                return;
+            }
+
+            var s = panel.ClientSize.Width / 352f;
+            var segRect = typeof(UI.IslandPanel).GetMethod("TbSegRect",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            var hitTest = typeof(UI.IslandPanel).GetMethod("HitTest",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+
+            for (var i = 0; i < 4; i++)
+            {
+                var r = (RectangleF)segRect!.Invoke(null, new object[] { i })!;
+                var logical = new Point((int)(r.X + r.Width / 2f), (int)(r.Y + r.Height / 2f));
+                var hit = hitTest != null ? (int)hitTest.Invoke(panel, new object[] { logical })! : -99;
+                var p = new Point(panel.Bounds.Left + (int)(logical.X * s), panel.Bounds.Top + (int)(logical.Y * s));
+
+                MouseClickAt(p.X, p.Y, 50);
+                for (var k = 0; k < 20; k++) { Application.DoEvents(); Thread.Sleep(10); }
+                Thread.Sleep(200);
+
+                var modeNow = main.Settings.TaskbarGlassMode;
+                var pxNow = SampleTaskbarPixel();
+                var segOk = hit == -1 && modeNow == modeBefore && pxNow == pxBefore;
+                allOk &= segOk;
+                log.AppendLine($"② 点「{Core.TaskbarGlass.NameOf(i)}」热区={hit} " +
+                               $"档位 {modeBefore}→{modeNow} 像素 {pxBefore}→{pxNow} → {(segOk ? "PASS" : "FAIL")}");
+            }
+
+            var dllAfter = Directory.Exists(dllDir) ? Directory.GetFiles(dllDir, "*.dll").Length : 0;
+            var dllOk = dllAfter == dllBefore;
+            allOk &= dllOk;
+            log.AppendLine($"③ 注入 DLL 数量 {dllBefore}→{dllAfter} → {(dllOk ? "PASS" : "FAIL")}");
+
+            panel.Close();
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            log.AppendLine(allOk
+                ? "结论：PASS（非 Win11 上任务栏透明整体不可用：不灰菜单不出错、不写盘、不注入）"
+                : "结论：FAIL（有不该生效的入口漏出去了）");
+            File.WriteAllText(Path.Combine(dir, "tbtest.log"), log.ToString());
+        }
+
+        /// <summary>
         /// 任务栏外观这条链的自检（正常模式跑）：
         /// ① 托盘菜单「任务栏透明 → 在桌面时 → 全透明」真点一下，看设置改没改、菜单收没收、卡了多少毫秒；
         /// ② 设置页面板里「任务栏」四档真点一下，同样看设置和耗时。
@@ -1043,6 +1122,13 @@ namespace SysDeck
             main.ShowInTaskbar = false;
             main.Show();
             for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            // 伪装成 Win10（--fakeoldos）：菜单三级和四档本就不该存在，改走"全被挡住"的验收分支
+            if (!Core.TaskbarGlass.Supported)
+            {
+                RunFakeOldOsCheck(main, log, dir);
+                return;
+            }
 
             // ---------- ① 托盘菜单三级（照真实位置：屏幕右下角弹出来） ----------
             var menu = main.TrayMenu;

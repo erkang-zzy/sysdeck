@@ -81,6 +81,10 @@ namespace SysDeck.Core
 
         internal static void Start(AppSettings cfg)
         {
+            // 不支持任务栏透明的系统（Win10）就别起场景监视线程了：
+            // 它唯一的作用是决定"什么时候切档"，没有档可切就是纯白耗。
+            if (!TaskbarGlass.Supported) return;
+
             _cfg = cfg;
             if (_run) return;
             _run = true;

@@ -34,6 +34,52 @@ namespace SysDeck.Core
         private static Thread? _watch;
         private static volatile bool _watching;
 
+        /// <summary>
+        /// 本机能不能做任务栏透明：只有 Win11（build ≥ 22000）的任务栏是 XAML 岛，才有可改的
+        /// Taskbar.TaskbarBackground。Win10 是经典窗口，注入进去连不上、白跑 30 秒，
+        /// 所以这里一次性判定，后面所有注入入口一律先看它。
+        /// 用 RtlGetVersion 而不是 Environment.OSVersion：后者受 manifest 里的 supportedOS 影响，
+        /// 没写全时会报成 6.2（Win8），判断就废了。
+        /// </summary>
+        public static bool Supported { get; } = ProbeSupported();
+
+        private static bool ProbeSupported()
+        {
+            // 自检用：假装自己是 Win10，验证"不支持时一个字节都不往 explorer 里塞"
+            if (Environment.GetEnvironmentVariable("SYSDeck_FAKE_OLDOS") == "1") return false;
+
+            try
+            {
+                var info = new OsVersionInfo { Size = Marshal.SizeOf(typeof(OsVersionInfo)) };
+                if (RtlGetVersion(ref info) == 0 && info.Major > 0) return info.Build >= 22000;
+            }
+            catch
+            {
+                // 取不到版本就退回托管版本号
+            }
+
+            return Environment.OSVersion.Version.Build >= 22000;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct OsVersionInfo
+        {
+            public int Size;
+            public int Major;
+            public int Minor;
+            public int Build;
+            public int Platform;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string ServicePack;
+            public short ServicePackMajor;
+            public short ServicePackMinor;
+            public short SuiteMask;
+            public byte ProductType;
+            public byte Reserved;
+        }
+
+        [DllImport("ntdll.dll", CharSet = CharSet.Unicode)]
+        private static extern int RtlGetVersion(ref OsVersionInfo info);
+
         public static string NameOf(int mode) => mode switch
         {
             ModeClear => "全透明",
@@ -53,6 +99,7 @@ namespace SysDeck.Core
         /// <summary>从 exe 里取内置的 DLL，按内容哈希落盘（换新版就是新文件名，不会撞已被加载的旧文件）。</summary>
         private static string? EnsureDll()
         {
+            if (!Supported) return null;   // Win10：连解压都不做，磁盘上不留痕迹
             if (_dllPath != null) return _dllPath;
             try
             {
@@ -96,6 +143,9 @@ namespace SysDeck.Core
         /// 文件内容两行：第一行档位，第二行细线（1 显示 / 0 隐藏）。</summary>
         public static void Apply(int mode, bool showLine = false)
         {
+            // Win10 直接不动：不写档位文件、不敲事件、不注入，界面那边由 UI 层说明"仅 Win11"
+            if (!Supported) return;
+
             _wantMode = mode;
             try
             {
@@ -141,6 +191,7 @@ namespace SysDeck.Core
         /// <summary>只保证"有人会去注入"，不等它做完（注入要等任务栏线程应答，放 UI 线程上就是点菜单卡一下）。</summary>
         private static void EnsureInjectedAsync()
         {
+            if (!Supported) return;
             _injectWanted = true;
             lock (InjectGate)
             {
@@ -168,6 +219,7 @@ namespace SysDeck.Core
         public static void Shutdown()
         {
             _watching = false;
+            if (!Supported) return;
             try
             {
                 if (File.Exists(ModeFile)) File.WriteAllText(ModeFile, "off", new UTF8Encoding(false));
@@ -180,6 +232,7 @@ namespace SysDeck.Core
 
         private static void StartWatch()
         {
+            if (!Supported) return;
             if (_watching) return;
             _watching = true;
             _watch = new Thread(() =>

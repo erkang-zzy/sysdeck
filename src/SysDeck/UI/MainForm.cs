@@ -593,6 +593,15 @@ namespace SysDeck.UI{
         /// </summary>
         private ToolStripMenuItem BuildTaskbarMenu()
         {
+            // Win10 的任务栏是经典窗口，没有可改的 XAML 背景；整项灰掉并说明原因，
+            // 免得用户以为是程序坏了（也避免白白往 explorer 里加载 DLL）。
+            if (!TaskbarGlass.Supported)
+                return new ToolStripMenuItem("任务栏透明（仅 Win11 支持）")
+                {
+                    Enabled = false,
+                    Padding = new Padding(2, 4, 2, 4)
+                };
+
             var root = new ToolStripMenuItem("任务栏透明") { Padding = new Padding(2, 4, 2, 4) };
 
             var nowItem = new ToolStripMenuItem("当前：—") { Enabled = false, Padding = new Padding(2, 4, 2, 4) };
@@ -1606,6 +1615,9 @@ namespace SysDeck.UI{
         /// <summary>任务栏外观：写盘并立刻交给注入模块（0 关 / 1 全透明 / 2 模糊 / 3 亚克力）。</summary>
         internal void SetTaskbarGlass(int mode)
         {
+            // 不支持的机器（Win10）一律不改、不写盘：连设置里的值都保持原样，
+            // 免得将来换到 Win11 机器上打开就是一个"随手点出来"的档位。
+            if (!Core.TaskbarGlass.Supported) return;
             if (mode < 0 || mode > 3) mode = 0;
             Core.Diag.Write($"SetTaskbarGlass({mode}) 进入 TestMode={TestMode}");
             var sw = System.Diagnostics.Stopwatch.StartNew();
