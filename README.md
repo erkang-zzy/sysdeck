@@ -1,33 +1,63 @@
 # SysDeck
 
-一个常驻托盘的系统仪表与清理器：平时是一条藏在任务栏里的细条，玩游戏时变成游戏内 OSD，需要时展开成面板。
+一个常驻托盘的系统仪表 + 内存清理器，把三件事合到一个小程序里：任务栏细条读数、桌面悬浮卡片、游戏内 OSD；视觉照 SysPilot「暖砂」风格。
 
-- 底座：SysPilot v0.2.6（.NET Framework 4.8 / WinForms / 单文件）
-- 当前阶段：**M0 技术验证**（未进入功能开发）
+- 底座：SysPilot v0.2.6 的采集与清理核心（.NET Framework 4.8 / WinForms）
+- 当前阶段：**M2 已完成**（任务栏条 + 弹层 + 桌面悬浮窗 + RTSS 游戏内 OSD）
 - 当前版本：0.1.0（尚未发布）
-- 目标体积：≤ 5 MB；常驻内存 ≤ 60 MB；空闲 CPU ≤ 0.5%
+- 目标：小而精，单 exe；常驻内存 ≤ 60 MB；空闲 CPU ≤ 0.5%
 
-## 三个显示面
+## 功能
 
-| 面 | 宿主 | 状态 |
+| 模块 | 说明 | 状态 |
 |---|---|---|
-| 任务栏条 | 分层置顶窗（默认）/ 任务栏子窗（可选） | M0 验证中 |
-| 桌面悬浮 | 同一个窗拖出任务栏 | 待 M2 |
-| 游戏内 OSD | RTSS 共享内存槽位（主）/ 自绘 HUD（兜底） | 待 RTSS 安装后验证 |
+| 任务栏条 | 独立置顶窗（A 方案），每秒重算落点：任务列表右侧到托盘之间的空隙，放不下退左侧空白区；Win11 不注入 explorer | 可用 |
+| 弹层 | 点条展开：内存大字、进度条、可释放量、一键清理、隐藏/退出；点面板外收起 | 可用 |
+| 桌面悬浮窗 | 托盘菜单开启，可拖动、置顶、记住位置；CPU/GPU/RAM/网速 | 可用 |
+| 游戏内 OSD | 写 RTSS 共享内存（1 号槽，owner=SysDeck），RTSS 负责绘制；每秒刷新，RTSS 未运行时静默重试 | 已通链路，待真实游戏补验 |
+| 深度清理 | 复用 SysPilot「一键加速」三段：工作集 → 系统缓存 → 注册表缓存；自动档按阈值、冷却、全屏暂停、保护名单 | 可用（管理员下完整） |
+| 任务栏透明 | 不自己做，协同 TranslucentTB（GPL，外部程序） | 由用户安装 |
 
-## 文档
+## 构建
 
-- [技术研究报告](docs/研究报告.md)
-- [决策记录](docs/决策记录.md)
+```powershell
+dotnet build -c Debug    # 调试版：asInvoker，方便自动起停
+dotnet build -c Release  # 发布版：requireAdministrator（深度清理 + 全传感器）
+```
+
+产物：`src/SysDeck/bin/<Config>/net48/SysDeck.exe`
+
+## 配置
+
+`%APPDATA%\SysDeck\settings.ini`
+
+```ini
+auto_clean=1          # 自动深度清理
+threshold=80          # 触发阈值（内存占用 %）
+show_net=1            # 任务栏条显示网速
+width=400             # 任务栏条宽度
+widget=0              # 桌面悬浮窗
+widget_x=-1           # 悬浮窗位置（-1 = 默认右上）
+widget_y=-1
+widget_top=1          # 悬浮窗置顶
+rtss_osd=1            # 游戏内 OSD（RTSS）
+```
 
 ## 目录
 
 ```
-docs/      研究报告、决策记录、验收清单
-src/       主程序（M1 起）
-tools/     M0 探针与一次性脚本
+docs/      研究报告、决策记录、M0 验证记录
+src/       主程序
+tools/     M0 探针（传感器 / RTSS / 任务栏方案）
 keys/      更新签名密钥（私钥不进仓库）
 ```
+
+## 已知限制
+
+- 风扇转速读不到（联想 LNVNB161216 无 SuperIO），v0.1 不承诺。
+- Win11 任务栏透明需要注入 explorer，不做；请配 TranslucentTB。
+- `DesktopOverlayHost64.exe` 在本机透明色键失效，所以桌面/任务栏全部自绘，RTSS 只用于游戏内。
+- 非管理员运行时 CPU 温度可能读不到（Release 版自动提权）。
 
 ## 开发约定
 
