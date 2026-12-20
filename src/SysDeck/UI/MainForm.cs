@@ -1094,12 +1094,14 @@ namespace SysDeck.UI{
              if (_captureHold) return;   // 正在截图：这时候往上推就等于把自己塞进截图
              if (!_settings.MiniPinned) return;
              Nudge(_mini);
-             Nudge(_island);
              Nudge(_ball);
              if (TopMost) Nudge(this);
              Nudge(_detailForm);
              Nudge(_memoryForm);
              Nudge(_cacheForm);
+             // 面板必须最后抬：它开着的时候要压在主窗上面，
+             // 主窗也是 topmost 且比它晚抬一次的话，开关就全被主窗盖住、点了没反应
+             Nudge(_island);
          }
          /// <summary>
          /// 截图让位：遮罩一压上来就停掉置顶重申，免得长条每 800ms 跳到遮罩上面，
@@ -1219,6 +1221,8 @@ namespace SysDeck.UI{
              panel.Show();
              if (panel.ClientSize != panel.DesignSize) panel.ClientSize = panel.DesignSize;
              panel.Location = Place(panel.Size);
+             // 主窗可能就压在下面：面板一出来就抬到 topmost 组最上面，不然开关点不到
+             Nudge(panel);
              if (_mini is {
                  IsDisposed: false 
             }

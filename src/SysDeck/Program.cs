@@ -107,6 +107,20 @@ namespace SysDeck
                 return;
             }
 
+            if (args.Length > 1 && args[0] == "--hittest")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("hittest", args[1], d => RunHitTest(d)));
+                return;
+            }
+
+            if (args.Length > 1 && args[0] == "--hittestlive")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("hittestlive", args[1], d => RunHitTest(d, true)));
+                return;
+            }
+
             if (args.Length > 1 && args[0] == "--menutest")
             {
                 if (!RequireTempDir(args[1])) return;
@@ -600,8 +614,44 @@ namespace SysDeck
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern IntPtr WindowFromPoint(Point point);
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
+
         [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
         private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int maxCount);
+
+        /// <summary>这个点上压着的是哪个窗口（类名 + 进程名 + 标题 + 矩形），排查"点了没反应"用。</summary>
+        private static string WhoIsAt(Point screen, IntPtr? expect = null)
+        {
+            try
+            {
+                var hwnd = WindowFromPoint(screen);
+                if (hwnd == IntPtr.Zero) return "空";
+                var sb = new System.Text.StringBuilder(256);
+                GetClassName(hwnd, sb, sb.Capacity);
+                var cls = sb.ToString();
+                var title = new System.Text.StringBuilder(256);
+                GetWindowText(hwnd, title, title.Capacity);
+                GetWindowThreadProcessId(hwnd, out var pid);
+                var name = "?";
+                try { name = System.Diagnostics.Process.GetProcessById(pid).ProcessName; } catch { }
+                GetWindowRect(hwnd, out var rect);
+                var tag = expect.HasValue && expect.Value == hwnd ? "（就是面板）" : "";
+                return $"{cls} pid={pid} {name} 标题「{title}」 矩形 {rect.Left},{rect.Top},{rect.Right},{rect.Bottom}{tag}";
+            }
+            catch (Exception ex) { return "查询失败 " + ex.Message; }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT4 { public int Left, Top, Right, Bottom; }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr hwnd, System.Text.StringBuilder text, int max);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hwnd, out RECT4 rect);
+
+        private static Point PointToScreenSafe(Point p) => p;
 
         /// <summary>这个点是不是落在桌面上（而不是别人家的窗口）。自检要真点击，别点到别人头上。</summary>
         private static bool IsDesktopPoint(Point point)
@@ -804,6 +854,107 @@ namespace SysDeck
             foreach (Form form in Application.OpenForms)
                 if (form is T typed) return typed;
             return null;
+        }
+
+        /// <summary>
+        /// 设置页热区自检：把「置顶 / 开机自启 / 放至托盘 / 检查更新」四格的中心点算出来，
+        /// 分别问一遍 HitTest 认成什么，再真点一下「置顶」看状态有没有翻（点完点回来）。
+        /// </summary>
+        private static int RunHitTest(string dir, bool live = false)
+        {
+            AppInit.Init();
+            MainForm.TestMode = !live;   // live=true 就是正常模式（小长条、任务栏外观全都真跑）
+
+            using var main = live ? new MainForm() : new MainForm(true);
+            main.ShowInTaskbar = false;
+            main.Show();
+            for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            main.ShowSettingsPanel();
+            for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            var panel = FindFormOfType<UI.IslandPanel>();
+            if (panel == null)
+            {
+                File.WriteAllText(Path.Combine(dir, "hittest.log"), "面板没开出来\r\n");
+                return 1;
+            }
+
+            var log = new System.Text.StringBuilder();
+            var s = panel.ClientSize.Width / 352f;   // 352 = 面板逻辑宽
+            log.AppendLine($"面板 {panel.Bounds}  设计 {panel.DesignSize}  缩放 {s}");
+
+            var t = typeof(UI.IslandPanel);
+            var cellRect = t.GetMethod("SettingCellRect", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            var hitTest = t.GetMethod("HitTest", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var names = new[] { "置顶", "开机自启", "放至托盘", "检查更新" };
+
+            for (var i = 0; i < 4; i++)
+            {
+                var rect = (RectangleF)cellRect!.Invoke(null, new object[] { i })!;
+                var logical = new Point((int)(rect.X + rect.Width / 2f), (int)(rect.Y + rect.Height / 2f));
+                // HitTest 收的是客户区像素，内部再除以缩放，别拿逻辑坐标糊它
+                var client = new Point((int)(logical.X * s), (int)(logical.Y * s));
+                var hit = (int)hitTest!.Invoke(panel, new object[] { client })!;
+                log.AppendLine($"{names[i]} 逻辑点 {logical} 像素点 {client} 格子 {rect} → hit={hit}");
+            }
+
+            // 真点一下「置顶」，再点回来：只动这一个，别的开关不碰
+            var pin = (RectangleF)cellRect.Invoke(null, new object[] { 0 })!;
+            var pinScreen = new Point(
+                panel.Bounds.Left + (int)((pin.X + pin.Width / 2f) * s),
+                panel.Bounds.Top + (int)((pin.Y + pin.Height / 2f) * s));
+            var before = main.TopMost;
+            var who = WhoIsAt(pinScreen, panel.Handle);
+            log.AppendLine($"置顶点上是谁：{who}");
+            MouseClickAt(pinScreen.X, pinScreen.Y, 60);
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            var middle = main.TopMost;
+            MouseClickAt(pinScreen.X, pinScreen.Y, 60);
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            log.AppendLine($"点置顶@{pinScreen}：{before} → {middle} → {main.TopMost}");
+
+            // 自动清理那个小开关：点一下再点回来
+            var autoProp = t.GetProperty("AutoSwitchRect", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            if (autoProp != null)
+            {
+                var auto = (RectangleF)autoProp.GetValue(null)!;
+                var autoScreen = new Point(
+                    panel.Bounds.Left + (int)((auto.X + auto.Width / 2f) * s),
+                    panel.Bounds.Top + (int)((auto.Y + auto.Height / 2f) * s));
+                var a0 = main.Settings.AutoCleanEnabled;
+                MouseClickAt(autoScreen.X, autoScreen.Y, 60);
+                for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                var a1 = main.Settings.AutoCleanEnabled;
+                MouseClickAt(autoScreen.X, autoScreen.Y, 60);
+                for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                log.AppendLine($"点自动清理@{autoScreen}：{a0} → {a1} → {main.Settings.AutoCleanEnabled}");
+            }
+
+            // 放至托盘：点了应该收成球，再把球点回来
+            if (live)
+            {
+                var tray = (RectangleF)cellRect.Invoke(null, new object[] { 2 })!;
+                var trayScreen = new Point(
+                    panel.Bounds.Left + (int)((tray.X + tray.Width / 2f) * s),
+                    panel.Bounds.Top + (int)((tray.Y + tray.Height / 2f) * s));
+                MouseClickAt(trayScreen.X, trayScreen.Y, 60);
+                for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                var ball = FindFormOfType<UI.BallForm>();
+                log.AppendLine($"点放至托盘@{trayScreen}：球={(ball == null ? "没有" : "有")} 面板关了={!panel.Visible}");
+                if (ball != null)
+                {
+                    typeof(MainForm).GetMethod("ExpandFromBall",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                        ?.Invoke(main, new object[] { ball });
+                    for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                    log.AppendLine("球已收回：" + !ball.Visible);
+                }
+            }
+
+            File.WriteAllText(Path.Combine(dir, "hittest.log"), log.ToString());
+            panel.Close();
+            return 0;
         }
 
 
