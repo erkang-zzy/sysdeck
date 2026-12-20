@@ -100,6 +100,13 @@ namespace SysDeck
                 return;
             }
 
+            if (args.Length > 1 && args[0] == "--tbprobe")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("tbprobe", args[1], RunTaskbarProbe));
+                return;
+            }
+
             if (args.Length > 1 && args[0] == "--menutest")
             {
                 if (!RequireTempDir(args[1])) return;
@@ -799,6 +806,34 @@ namespace SysDeck
             return null;
         }
 
+
+        /// <summary>
+        /// 任务栏档位自检：按当前设置算一遍有效档位，逐档切一遍，把档位文件内容打出来。
+        /// 只在临时目录里跑，用来确认「设置 → 档位文件 → DLL」这条链没断。
+        /// </summary>
+        private static int RunTaskbarProbe(string dir)
+        {
+            var cfg = Core.AppSettings.Load();
+            var log = new System.Text.StringBuilder();
+            var state = Core.TaskbarState.Current();
+            log.AppendLine($"当前场景：{Core.TaskbarState.NameOf(state)}");
+            log.AppendLine($"全局档位：{cfg.TaskbarGlassMode}  细线：{cfg.TaskbarLine}  启用：{cfg.TaskbarEnabled}");
+            var effective = Core.TaskbarState.EffectiveMode(cfg, out _);
+            log.AppendLine($"有效档位：{effective}（{Core.TaskbarGlass.NameOf(effective)}）");
+
+            foreach (var mode in new[] { 1, 2, 3, 0 })
+            {
+                cfg.TaskbarGlassMode = mode;
+                Core.TaskbarState.ApplyNow(cfg);
+                Thread.Sleep(900);
+                var file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "SysDeck", "tap-mode.txt");
+                log.AppendLine($"切到 {Core.TaskbarGlass.NameOf(mode)} → 档位文件：{File.ReadAllText(file).Replace("\r\n", "|").Replace("\n", "|")}");
+            }
+
+            File.WriteAllText(Path.Combine(dir, "tbprobe.log"), log.ToString(), new System.Text.UTF8Encoding(false));
+            return 0;
+        }
 
         /// <summary>把托盘的「任务栏透明」菜单连同两层子菜单一起弹出来截图，用来核对外观。</summary>
         private static void RunMenuTest(string dir)

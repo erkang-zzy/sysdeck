@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -619,6 +620,8 @@ namespace SysDeck.UI{
                 stateChildren.Add((one, s, optsItems));
                 byState.DropDownItems.Add(one);
             }
+            byState.DropDownItems.Add(new ToolStripSeparator());
+            byState.DropDownItems.Add(ThemedMenu.Item("全部恢复跟随全局", ClearTaskbarOverrides));
             root.DropDownItems.Add(byState);
             root.DropDownItems.Add(new ToolStripSeparator());
 
@@ -648,7 +651,12 @@ namespace SysDeck.UI{
                 }
 
                 var cur = TaskbarState.Current();
-                nowItem.Text = "当前：" + TaskbarState.NameOf(cur);
+                var hit = TaskbarState.OverrideOf(_settings, cur);
+                nowItem.Text = hit >= 0
+                    ? "当前：" + TaskbarState.NameOf(cur) + "（用它设的 " + TaskbarGlass.NameOf(hit) + "）"
+                    : "当前：" + TaskbarState.NameOf(cur) + "（跟随全局）";
+                var setCount = TaskbarState.All.Count(s => TaskbarState.OverrideOf(_settings, s) >= 0);
+                byState.Text = setCount > 0 ? "按场景（已设 " + setCount + " 个）" : "按场景";
                 line.Text = Tick(_settings.TaskbarLine) + "显示任务栏细线";
             };
 
@@ -1556,6 +1564,24 @@ namespace SysDeck.UI{
         internal void SetTaskbarLine(bool show)
         {
             _settings.TaskbarLine = show;
+            _settings.Save();
+            if (!TestMode) TaskbarState.ApplyNow(_settings);
+        }
+
+        /// <summary>任务栏现在到底用的哪一档：被「按场景」盖住时要说清楚，否则用户会以为设置没生效。</summary>
+        internal string TaskbarHint()
+        {
+            if (!_settings.TaskbarEnabled) return "已关闭";
+            var state = TaskbarState.Current();
+            var set = TaskbarState.OverrideOf(_settings, state);
+            if (set >= 0) return "按场景·" + TaskbarState.NameOf(state) + "：" + TaskbarGlass.NameOf(set);
+            return string.Empty;
+        }
+
+        /// <summary>把所有「按场景」恢复成跟随全局。</summary>
+        internal void ClearTaskbarOverrides()
+        {
+            foreach (var state in TaskbarState.All) TaskbarState.SetOverride(_settings, state, -1);
             _settings.Save();
             if (!TestMode) TaskbarState.ApplyNow(_settings);
         }

@@ -71,6 +71,17 @@ namespace SysDeck.Core
                 var path = Path.Combine(Dir, "SysDeckTap-" + hash + ".dll");
                 if (!File.Exists(path)) File.WriteAllBytes(path, bytes);
 
+                // 告诉 explorer 里那些常驻副本谁才是最新的：老的自己会退出，不会跟新的抢着改刷子
+                try
+                {
+                    File.WriteAllText(Path.Combine(Path.GetDirectoryName(Dir)!, "tap-current.txt"),
+                        Path.GetFileName(path), new UTF8Encoding(false));
+                }
+                catch
+                {
+                    // 写不了就退化成"谁后注入谁生效"
+                }
+
                 _dllPath = path;
                 return path;
             }

@@ -653,13 +653,47 @@ public:
 
 static DWORD WINAPI Worker(LPVOID)
 {
-    // 关键：注入方 UnhookWindowsHookEx 后系统会把本 DLL 从 explorer 卸载，
-    // 但我们这个线程还在跑，就会踩到已释放的内存把 explorer 带崩。
-    // 用 PIN 把模块钉死在进程里，永不卸载。
     HMODULE selfPin = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                        GET_MODULE_HANDLE_EX_FLAG_PIN,
                        (LPCWSTR)&Worker, &selfPin);
+
+    // 只让"最新那份"干活：explorer 里可能常驻着好几个版本的 SysDeckTap-xxxx.dll
+    // （模块被 PIN 住，卸载不掉），老副本继续跑会把新副本刚设好的刷子又改回去。
+    {
+        wchar_t self[MAX_PATH] = {};
+        GetModuleFileNameW(selfPin, self, MAX_PATH);
+        wchar_t* selfName = wcsrchr(self, L'\\');
+        selfName = selfName ? selfName + 1 : self;
+
+        wchar_t base[MAX_PATH] = {};
+        GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+        wchar_t cur[MAX_PATH] = {};
+        StringCchPrintfW(cur, MAX_PATH, L"%s\\SysDeck\\tap-current.txt", base);
+
+        HANDLE f = CreateFileW(cur, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f != INVALID_HANDLE_VALUE)
+        {
+            char raw[128] = {};
+            DWORD got = 0;
+            ReadFile(f, raw, 120, &got, nullptr);
+            CloseHandle(f);
+            wchar_t want[MAX_PATH] = {};
+            MultiByteToWideChar(CP_UTF8, 0, raw, (int)(got < 120 ? got : 120), want, MAX_PATH);
+            for (int i = 0; i < MAX_PATH && want[i]; i++)
+                if (want[i] == L'\r' || want[i] == L'\n' || want[i] == L' ') { want[i] = 0; break; }
+
+            if (want[0] && lstrcmpiW(want, selfName) != 0)
+            {
+                Log(L"本副本 %s 不是最新的（最新 %s），直接退出不干活", selfName, want);
+                return 0;
+            }
+        }
+    }
+
+    // 说明：上面的 PIN 同时解决了两件事——注入方 UnhookWindowsHookEx 之后系统会把本 DLL
+    // 从 explorer 卸载，而线程还在跑就会踩已释放内存把 explorer 带崩；PIN 之后模块永不卸载。
 
     Log(L"worker 启动");
     ReadModeFromDisk();

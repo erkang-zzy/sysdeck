@@ -404,6 +404,10 @@ namespace SysDeck.UI
 
             // 任务栏：关 / 全透明 / 模糊 / 亚克力
             TextOut(g, "任务栏", _fSection, pal.TextMuted, new RectangleF(PadX, TbTitleTop, 200f, 14f));
+            var tbHint = _main.TaskbarHint();
+            if (tbHint.Length > 0)
+                TextOut(g, tbHint, _fVersion, pal.TextFaint,
+                    new RectangleF(WidthLogical - PadX - RailWidth - 6f - 190f, TbTitleTop, 190f, 14f), ContentAlignment.TopRight);
             DrawTaskbarSegments(g, pal);
 
             DrawDivider(g, Sep5Y, pal);
