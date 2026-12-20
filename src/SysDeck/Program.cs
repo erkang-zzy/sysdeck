@@ -848,13 +848,31 @@ namespace SysDeck
             for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
 
             var menu = main.TrayMenu;
+            // 想看预热效果就设 SYSDeck_PREWARM=1：先等启动预热跑完，再量首次展开
+            if (Environment.GetEnvironmentVariable("SYSDeck_PREWARM") == "1") MenuPump(260);
+            var sw = Stopwatch.StartNew();
             menu.Show(new Point(300, 220));
+            var tRoot = sw.ElapsedMilliseconds;
             MenuPump(30);
 
             var tb = menu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(it => it.Text.Contains("任务栏"));
             if (tb == null) { File.WriteAllText(Path.Combine(dir, "menu.log"), "没找到任务栏菜单\r\n"); return; }
 
+            sw.Restart();
             tb.ShowDropDown();
+            var tSub1 = sw.ElapsedMilliseconds;
+            MenuPump(30);
+            tb.DropDown.Close();
+            MenuPump(10);
+            sw.Restart();
+            tb.ShowDropDown();
+            var tSub2 = sw.ElapsedMilliseconds;
+            // 场景判定的真实开销：菜单里以前是在 UI 线程现算的，第一次特别贵
+            var cost = Core.TaskbarState.DetectCostProbe();
+            File.WriteAllText(Path.Combine(dir, "state-cost.log"), string.Join("ms / ", cost) + "ms`r`n");
+
+            File.WriteAllText(Path.Combine(dir, "timing.log"),
+                $"根菜单={tRoot} 二级首次={tSub1} 二级再次={tSub2}\r\n");
             MenuPump(30);
             Shoot(dir, "menu-taskbar.png", tb.DropDown.Bounds);
 

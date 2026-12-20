@@ -30,6 +30,8 @@ namespace SysDeck.Core
         private static Thread? _watch;
         private static volatile bool _run;
         private static AppSettings? _cfg;
+        /// <summary>巡视线程算出的当前场景（TbState 的整型值），-1 = 还没算过。</summary>
+        private static volatile int _cached = -1;
 
         internal static string NameOf(TbState state) => state switch
         {
@@ -118,7 +120,13 @@ namespace SysDeck.Core
                     var cfg = _cfg;
                     if (cfg != null)
                     {
-                        var mode = EffectiveMode(cfg, out var state);
+                        // 巡视线程负责真算（枚举窗口、开进程句柄这些慢活都在这里），
+                        // 界面和菜单只读缓存，别让 UI 线程跟着卡
+                        var state = Detect();
+                        _cached = (int)state;
+                        var mode = !cfg.TaskbarEnabled
+                            ? TaskbarGlass.ModeOff
+                            : (OverrideOf(cfg, state) >= 0 ? OverrideOf(cfg, state) : cfg.TaskbarGlassMode);
                         var line = cfg.TaskbarLine;
                         if (mode != lastMode || line != lastLine)
                         {
@@ -139,7 +147,30 @@ namespace SysDeck.Core
 
         // ---------------- 判定 ----------------
 
+        /// <summary>
+        /// 给界面用的当前场景：直接返回巡视线程算好的结果，绝不在 UI 线程里枚举窗口 / 开进程句柄。
+        /// 巡视线程还没跑起来（刚启动）才现算一次。
+        /// </summary>
         internal static TbState Current()
+        {
+            var cached = _cached;
+            return cached >= 0 ? (TbState)cached : Detect();
+        }
+
+        /// <summary>自检用：连算几次，看第一次有多贵（枚举窗口 + 开进程句柄）。</summary>
+        internal static long[] DetectCostProbe()
+        {
+            var list = new System.Collections.Generic.List<long>();
+            for (var i = 0; i < 4; i++)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                Detect();
+                list.Add(sw.ElapsedMilliseconds);
+            }
+            return list.ToArray();
+        }
+
+        private static TbState Detect()
         {
             if (BatterySaver()) return TbState.Battery;
 

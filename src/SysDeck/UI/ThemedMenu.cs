@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Drawing;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
@@ -12,6 +13,34 @@ namespace SysDeck.UI
     /// </summary>
     internal static class ThemedMenu
     {
+        /// <summary>量菜单展开耗时用：设了 SYSDeck_MENUTIME=1 才写 %LOCALAPPDATA%\SysDeck\menu-time.log。</summary>
+        internal static class Timing
+        {
+            // 程序是提权跑的，环境变量不一定传得进来，所以另外认一个标记文件
+            private static readonly string Marker = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SysDeck", "menu-time.on");
+            private static readonly bool On = Environment.GetEnvironmentVariable("SYSDeck_MENUTIME") == "1" || System.IO.File.Exists(Marker);
+            private static readonly string File = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SysDeck", "menu-time.log");
+            private static readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
+
+            internal static long Now => Clock.ElapsedMilliseconds;
+
+            internal static void Write(string text)
+            {
+                if (!On) return;
+                try
+                {
+                    var dir = System.IO.Path.GetDirectoryName(File);
+                    if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
+                    System.IO.File.AppendAllText(File, Now + "ms  " + text + "\r\n", new System.Text.UTF8Encoding(true));
+                }
+                catch (Exception ex) { Console.WriteLine("menutime: " + ex.Message); }
+            }
+        }
+
+        private static readonly System.Collections.Generic.Dictionary<ToolStripMenuItem, long> Opening = new();
+
         internal static ContextMenuStrip Create()
         {
             var menu = new ContextMenuStrip
@@ -24,12 +53,25 @@ namespace SysDeck.UI
                 Renderer = new Renderer()
             };
 
-            menu.Opening += (_, _) => ApplyColors(menu);
+            menu.Opening += (_, _) => { Timing.Write("根菜单 Opening"); ApplyColors(menu); };
             // 记住弹出时的位置：换完主题要按原位再拉起来，位置不能靠猜
-            menu.Opened += (_, _) => { Round(menu); menu.Tag = menu.Bounds.Location; };
+            menu.Opened += (_, _) => { Round(menu); menu.Tag = menu.Bounds.Location; Timing.Write("根菜单 Opened"); };
             menu.SizeChanged += (_, _) => Round(menu);
+            Smooth(menu);
             ApplyColors(menu);
             return menu;
+        }
+
+        /// <summary>自绘菜单开双缓冲：第一次铺满一屏字的时候不闪，体感就是"不卡"。</summary>
+        private static void Smooth(ToolStrip strip)
+        {
+            try
+            {
+                typeof(ToolStrip).GetProperty("DoubleBuffered",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                    ?.SetValue(strip, true, null);
+            }
+            catch { /* 反射拿不到就算了，不影响功能 */ }
         }
 
         private static void ApplyColors(ContextMenuStrip menu)
@@ -98,6 +140,36 @@ namespace SysDeck.UI
             menu.Opening += (_, _) => Relax(menu);
         }
 
+        /// <summary>
+        /// 预热：第一次展开子菜单时，WinForms 要现建下拉窗、现算布局、现量字，
+        /// 这些都在鼠标点下去那一刻做，就是"点一下卡一下"。
+        /// 启动后把每一级的下拉窗都提前建好、量好（只建不显示，屏幕上不会闪任何东西），
+        /// 之后每次弹出都是热路径。
+        /// </summary>
+        internal static void Prewarm(ContextMenuStrip root)
+        {
+            if (root.IsDisposed) return;
+            Warm(root);
+        }
+
+        private static void Warm(ToolStrip strip)
+        {
+            if (strip.IsDisposed) return;
+            try
+            {
+                strip.CreateControl();                  // 建句柄（隐藏，不显示）
+                strip.PerformLayout();
+                _ = strip.GetPreferredSize(Size.Empty); // 把字量和行高算一遍
+            }
+            catch { /* 预热失败无所谓，别影响正常使用 */ }
+
+            foreach (ToolStripItem child in strip.Items)
+            {
+                if (child is not ToolStripMenuItem owner || !owner.HasDropDownItems) continue;
+                Warm(owner.DropDown);
+            }
+        }
+
         private const string Mutual = "keepopen";
 
         private static void Relax(ToolStrip item)
@@ -105,13 +177,28 @@ namespace SysDeck.UI
             foreach (ToolStripItem child in item.Items)
             {
                 if (child is not ToolStripMenuItem owner) continue;
+                // 叶子项没有子菜单：别碰它的 DropDown，一碰 WinForms 就现造一个空下拉窗
+                if (!owner.HasDropDownItems) continue;
+                Smooth(owner.DropDown);
                 owner.DropDown.AutoClose = false;
                 // AutoClose=false 之后就没人管"兄弟菜单互斥"了，得自己来：
                 // 展开一个就把同级的其它子菜单（连同它们的下级）收掉
                 if (!ReferenceEquals(owner.DropDown.Tag, Mutual))
                 {
                     owner.DropDown.Tag = Mutual;
-                    owner.DropDownOpening += (_, _) => CloseSiblings(owner);
+                    owner.DropDownOpening += (_, _) =>
+                    {
+                        Opening[owner] = Timing.Now;
+                        CloseSiblings(owner);
+                    };
+                    owner.DropDownOpened += (_, _) =>
+                    {
+                        if (Opening.TryGetValue(owner, out var start))
+                        {
+                            Timing.Write("展开 " + owner.Text + " 用时 " + (Timing.Now - start) + "ms");
+                            Opening.Remove(owner);
+                        }
+                    };
                 }
                 Relax(owner.DropDown);
             }

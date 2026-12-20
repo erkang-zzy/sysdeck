@@ -231,6 +231,15 @@ namespace SysDeck.UI{
                     ));
                      
                 }
+
+                // 菜单预热：第一次展开二级/三级菜单现建窗口会卡一下，启动后悄悄走一遍
+                var prewarm = new System.Windows.Forms.Timer { Interval = 1500 };
+                prewarm.Tick += (_, _) => {
+                    prewarm.Stop();
+                    prewarm.Dispose();
+                    try { ThemedMenu.Prewarm(_trayMenu); } catch { /* 预热失败不影响使用 */ }
+                };
+                prewarm.Start();
                  
             }
             ;
