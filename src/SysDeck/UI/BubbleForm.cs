@@ -131,9 +131,13 @@ namespace SysDeck.UI
             var fan = m.FanRpm > 0 ? m.FanRpm.ToString("0") + " RPM" : "--";
             Theme.Run(g, fan, Theme.Value, m.FanRpm > 0 ? Theme.Ink : Theme.Faint, 64f, 152f);
 
-            var net = "↑" + Theme.Speed(m.NetUp) + "   ↓" + Theme.Speed(m.NetDown);
-            var netWidth = g.MeasureString(net, Theme.Small).Width;
-            Theme.Run(g, net, Theme.Small, Theme.Sub, Width - 20f - netWidth, 154f);
+            // 风扇行右侧优先显示上一轮定时清理的结果（照 SysPilot 的 AutoCleanStatus），没清过就显示网速
+            var right = _cleaner.LastAutoStatus.Length > 0
+                ? _cleaner.LastAutoStatus
+                : "↑" + Theme.Speed(m.NetUp) + "   ↓" + Theme.Speed(m.NetDown);
+            var rightColor = _cleaner.LastAutoStatus.Length > 0 ? Theme.Teal : Theme.Sub;
+            var rightWidth = g.MeasureString(right, Theme.Small).Width;
+            Theme.Run(g, right, Theme.Small, rightColor, Width - 20f - rightWidth, 154f);
 
             var primaryColor = _busy ? Theme.BlueSoft : Theme.Blue;
             Theme.FillRound(g, _primary, 10, primaryColor);

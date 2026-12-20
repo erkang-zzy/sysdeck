@@ -1,6 +1,5 @@
 using System;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.IO;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -9,18 +8,19 @@ using SysDeck.Core;
 namespace SysDeck.UI
 {
     /// <summary>
-    /// 任务栏常驻条（M0 验证过的 A 方案：独立置顶窗，不嵌任务栏）。
-    /// 每秒重算落点：优先任务列表右侧到 360 球之间的空隙，放不下退到左侧空白区。
+    /// 任务栏常驻条（A 方案：独立置顶窗，不嵌任务栏）。
+    /// 单行紧凑版：Win11 图标居中时贴图标区左侧，Win10 居左时塞进任务列表和托盘之间的空隙。
     /// </summary>
     internal sealed class TaskbarStrip : GlassForm
     {
+        private const int StripHeight = 32;
+
         private readonly Sampler _sampler;
         private readonly AppSettings _settings;
         private readonly Cleaner _cleaner = new Cleaner();
         private readonly MemoryStats _stats = new MemoryStats();
         private RtssOsd _osd;
         private readonly Timer _tick;
-        private readonly StringFormat _tight = (StringFormat)StringFormat.GenericTypographic.Clone();
 
         private BubbleForm _bubble;
         private string _toast = "";
@@ -28,7 +28,6 @@ namespace SysDeck.UI
         private bool _hover;
         private bool _autoBusy;
         private int _ticks;
-        private Size _lastSize;
 
         internal static void Log(string text)
         {
@@ -52,10 +51,7 @@ namespace SysDeck.UI
             Text = "SysDeck";
             ShowInTaskbar = false;
             TopMost = true;
-            Size = new Size(settings.StripWidth, 44);
-
-            _tight.FormatFlags |= StringFormatFlags.NoWrap;
-            _tight.FormatFlags |= StringFormatFlags.NoClip;
+            Size = new Size(settings.StripWidth, StripHeight);
 
             _tick = new Timer { Interval = 1000 };
             _tick.Tick += (s, e) => OnTick();
@@ -80,10 +76,34 @@ namespace SysDeck.UI
             }
         }
 
-        protected override int Radius => 10;
+        protected override int Radius => 8;
 
         // 条子压在浅色任务栏上，太透就发白，暖砂色看不出来，所以比弹层实一点。
         protected override int PlateAlpha => 246;
+
+        /// <summary>按模板字符算所需宽度（数字位数变化不改变宽度），上限取配置里的条宽。</summary>
+        private int DesiredWidth()
+        {
+            using var bmp = new Bitmap(1, 1);
+            using var g = Graphics.FromImage(bmp);
+            Theme.Prepare(g);
+
+            var x = 29f;
+            x = TemplateWidth(g, x, "CPU", "88%", "88°");
+            x = TemplateWidth(g, x + 8f, "GPU", "88%", "88°");
+            x = TemplateWidth(g, x + 8f, "RAM", "88%", null);
+
+            return (int)Math.Ceiling(x + 9f);
+        }
+
+        private static float TemplateWidth(Graphics g, float x, string label, string value, string suffix)
+        {
+            x += 7f;
+            x += g.MeasureString(label, Theme.Label).Width + 3f;
+            x += g.MeasureString(value, Theme.Value).Width + 2f;
+            if (!string.IsNullOrEmpty(suffix)) x += g.MeasureString(suffix, Theme.Small).Width;
+            return x;
+        }
 
         private void OnTick()
         {
@@ -93,12 +113,43 @@ namespace SysDeck.UI
 
             UpdateOsd();
 
-            if (_settings.AutoClean && !_autoBusy && _ticks % 30 == 0)
+            if (_ticks % 15 == 0) TryAutoCleanTimed();
+        }
+
+        /// <summary>阈值 + 间隔的定时清理，照 SysPilot 的 TryAutoClean：只清缓存，静默跑。</summary>
+        private void TryAutoCleanTimed()
+        {
+            if (!_settings.AutoClean || _autoBusy) return;
+
+            var m = _sampler.Snapshot();
+            if (!_cleaner.ShouldAutoRunTimed(m.RamPercent, _settings.AutoCleanThreshold, _settings.AutoCleanIntervalMin))
+                return;
+
+            _autoBusy = true;
+            ShowToast("内存 " + m.RamPercent.ToString("0") + "%，自动清缓存…", 5);
+
+            Task.Run(() =>
             {
-                var m = _sampler.Snapshot();
-                if (_cleaner.ShouldAutoRun(m.RamPercent, _settings.AutoCleanThreshold))
-                    RunClean(true);
-            }
+                try { return _cleaner.AutoCleanCaches(); }
+                catch { return 0L; }
+            }).ContinueWith(t =>
+            {
+                var freed = t.Status == TaskStatus.RanToCompletion ? t.Result : 0;
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        _autoBusy = false;
+                        ShowToast("自动清理完成 · 释放 " + Theme.Bytes(freed));
+                        _bubble?.RefreshMemory();
+                        CleanCompleted?.Invoke(freed);
+                    }));
+                }
+                catch
+                {
+                    _autoBusy = false;
+                }
+            });
         }
 
         /// <summary>RTSS 游戏内 OSD：每秒写一行纯 ASCII 数据；RTSS 没跑就每 15 秒重试一次。</summary>
@@ -156,6 +207,7 @@ namespace SysDeck.UI
             }
         }
 
+        /// <summary>图标居中（Win11）→ 贴图标区左边；图标居左（Win10）→ 塞任务列表和托盘之间的空隙。</summary>
         private void Reposition()
         {
             var tb = TaskbarGeometry.Query();
@@ -168,92 +220,105 @@ namespace SysDeck.UI
             if (!Visible) Visible = true;
 
             var bar = tb.Value;
-            var tray = TaskbarGeometry.TrayNotifyRect();
-            var rightLimit = tray.HasValue ? tray.Value.Left : bar.Right - 180;
+            var height = Math.Max(26, Math.Min(StripHeight, bar.Height - 16));
+            var y = bar.Top + (bar.Height - height) / 2;
 
-            if (tray.HasValue)
-            {
-                var ball = TaskbarGeometry.BallLeftNearTray(bar, tray.Value);
-                if (ball.HasValue) rightLimit = ball.Value;
-            }
-
-            var taskRight = TaskbarGeometry.TaskListRight(bar);
-            var gap = rightLimit - taskRight - 12;
-
-            var height = Math.Max(38, Math.Min(48, bar.Height - 12));
-            var width = _settings.StripWidth;
+            var width = Math.Max(200, Math.Min(_settings.StripWidth, DesiredWidth()));
             int x;
 
-            if (gap >= 300)
+            var list = TaskbarGeometry.TaskListRect();
+            var centered = TaskbarGeometry.IconsCentered(bar);
+
+            if (centered)
             {
-                width = Math.Min(width, gap);
-                x = rightLimit - width - 6;
+                // 居中的图标区左边还有一大块空地，条子贴在这块空地的左端（也就是"任务栏最左边"）
+                var leftLimit = list.HasValue ? list.Value.Left - 10 : bar.Left + bar.Width / 3;
+                var available = leftLimit - (bar.Left + 8);
+                width = Math.Max(200, Math.Min(width, available));
+                x = leftLimit - width;
+                if (x < bar.Left + 8) x = bar.Left + 8;
             }
             else
             {
-                width = Math.Min(width, 620);
-                x = bar.Left + 8;
+                var tray = TaskbarGeometry.TrayNotifyRect();
+                var rightLimit = tray.HasValue ? tray.Value.Left : bar.Right - 180;
+
+                if (tray.HasValue)
+                {
+                    var ball = TaskbarGeometry.BallLeftNearTray(bar, tray.Value);
+                    if (ball.HasValue) rightLimit = ball.Value;
+                }
+
+                var taskRight = TaskbarGeometry.TaskListRight(bar);
+                var gap = rightLimit - taskRight - 12;
+
+                if (gap >= width + 12)
+                {
+                    x = rightLimit - width - 6;
+                }
+                else
+                {
+                    width = Math.Min(width, 420);
+                    x = bar.Left + 8;
+                }
             }
 
-            var y = bar.Top + (bar.Height - height) / 2;
             var bounds = new Rectangle(x, y, width, height);
-
             if (Bounds != bounds) Bounds = bounds;
-            _lastSize = bounds.Size;
         }
 
         protected override void PaintContent(Graphics g, Size size)
         {
             var m = _sampler.Snapshot();
 
-            var markSize = 20f;
-            Theme.DrawMark(g, new RectangleF(13f, (Height - markSize) / 2f, markSize, markSize),
+            var markSize = 14f;
+            Theme.DrawMark(g, new RectangleF(9f, (Height - markSize) / 2f, markSize, markSize),
                 _hover ? Theme.Blue : Theme.Ink, Theme.Teal);
 
-            var left = 42f;
-            var y1 = 6f;
-            var y2 = 23f;
+            var y = Height / 2f - 8.5f;
+            var x = 29f;
 
             var cpuText = m.CpuPercent < 0 ? "--" : m.CpuPercent.ToString("0") + "%";
             var gpuText = m.GpuLoad <= 0 ? "--" : m.GpuLoad.ToString("0") + "%";
 
-            var x = left;
-            x = Metric(g, x, y1, "CPU", cpuText, m.CpuTemp > 0 ? "· " + m.CpuTemp.ToString("0") + "°" : null, Theme.Blue);
-            x = Metric(g, x + 18f, y1, "GPU", gpuText, m.GpuTemp > 0 ? "· " + m.GpuTemp.ToString("0") + "°" : null, Theme.Violet);
+            x = Segment(g, x, y, "CPU", cpuText, m.CpuTemp > 0 ? m.CpuTemp.ToString("0") + "°" : null, Theme.Blue);
+            x = Segment(g, x + 8f, y, "GPU", gpuText, m.GpuTemp > 0 ? m.GpuTemp.ToString("0") + "°" : null, Theme.Violet);
 
             if (DateTime.Now < _toastUntil && _toast.Length > 0)
             {
-                Theme.Run(g, _toast, Theme.Body, Theme.Blue, left, y2 - 2);
+                Theme.Run(g, _toast, Theme.Small, Theme.Blue, x + 10f, y + 1f);
+                return;
             }
-            else
-            {
-                var ramText = m.RamPercent.ToString("0") + "%";
-                var ramSuffix = "· " + m.RamUsedGb.ToString("0.0") + "G";
-                x = Metric(g, left, y2, "RAM", ramText, ramSuffix, Theme.Rose);
 
-                if (_settings.ShowNetwork && Width >= 360)
+            // 单行放不下 "12.0G"，只留百分比，具体在弹层里看
+            x = Segment(g, x + 8f, y, "RAM", m.RamPercent.ToString("0") + "%", null, Theme.Rose);
+
+            if (_settings.ShowNetwork && Width >= 250)
+            {
+                var up = "↑" + Theme.Speed(m.NetUp);
+                var down = "↓" + Theme.Speed(m.NetDown);
+                var upW = g.MeasureString(up, Theme.Small).Width;
+                var downW = g.MeasureString(down, Theme.Small).Width;
+                var rx = Width - 9f - upW - 8f - downW;
+                if (rx > x + 6f)
                 {
-                    var up = "↑" + Theme.Speed(m.NetUp);
-                    var down = "↓" + Theme.Speed(m.NetDown);
-                    var upW = g.MeasureString(up, Theme.Small).Width;
-                    var downW = g.MeasureString(down, Theme.Small).Width;
-                    var rx = Width - 14f - upW - 10f - downW;
-                    Theme.Run(g, up, Theme.Small, Theme.Teal, rx, y2 + 1);
-                    Theme.Run(g, down, Theme.Small, Theme.Violet, rx + upW + 10f, y2 + 1);
+                    Theme.Run(g, up, Theme.Small, Theme.Teal, rx, y + 1.5f);
+                    Theme.Run(g, down, Theme.Small, Theme.Violet, rx + upW + 8f, y + 1.5f);
                 }
             }
         }
 
-        private float Metric(Graphics g, float x, float y, string label, string value, string suffix, Color accent)
+        /// <summary>一小段：色点 + 指标名 + 主数值 + 小号后缀，返回右边缘。</summary>
+        private float Segment(Graphics g, float x, float y, string label, string value, string suffix, Color accent)
         {
             using (var dot = new SolidBrush(accent))
-                g.FillEllipse(dot, x, y + 5.5f, 4.5f, 4.5f);
+                g.FillEllipse(dot, x, y + 4.5f, 3.6f, 3.6f);
 
-            x += 9f;
-            x = Theme.Run(g, label, Theme.Label, Theme.Faint, x, y + 1f);
-            x = Theme.Run(g, "  " + value, Theme.Value, Theme.Ink, x, y);
+            x += 7f;
+            x = Theme.Run(g, label, Theme.Label, Theme.Faint, x, y + 1.2f);
+            x = Theme.Run(g, value, Theme.Value, Theme.Ink, x + 3f, y);
             if (!string.IsNullOrEmpty(suffix))
-                x = Theme.Run(g, "  " + suffix, Theme.Small, Theme.Sub, x, y + 1f);
+                x = Theme.Run(g, suffix, Theme.Small, Theme.Sub, x + 2f, y + 1.5f);
             return x;
         }
 
@@ -360,4 +425,3 @@ namespace SysDeck.UI
         }
     }
 }
-

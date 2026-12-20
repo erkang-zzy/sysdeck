@@ -66,6 +66,50 @@ namespace SysDeck.UI
             return result.Width > 0 && result.Height > 0 ? result : (Rectangle?)null;
         }
 
+        /// <summary>任务列表（应用图标区）的完整矩形；拿不到返回 null。</summary>
+        public static Rectangle? TaskListRect()
+        {
+            var bar = FindWindow(TrayClass, null);
+            if (bar == IntPtr.Zero) return null;
+
+            var rebar = FindWindowEx(bar, IntPtr.Zero, "ReBarWindow32", null);
+            if (rebar == IntPtr.Zero) return null;
+
+            var list = FindWindowEx(rebar, IntPtr.Zero, "MSTaskListWClass", null);
+            if (list == IntPtr.Zero || !GetWindowRect(list, out var rect)) return null;
+            if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) return null;
+
+            return new Rectangle(rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top);
+        }
+
+        /// <summary>
+        /// 图标是居中还是居左：Win11 居中读注册表 TaskbarAl=1；读不到就拿任务列表的位置反推
+        /// （列表中心贴着任务栏中心 → 居中，贴着左边 → 居左）。
+        /// </summary>
+        public static bool IconsCentered(Rectangle taskbar)
+        {
+            try
+            {
+                using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
+                if (key?.GetValue("TaskbarAl") is int al) return al == 1;
+            }
+            catch
+            {
+                // 注册表读不到就走几何判断
+            }
+
+            var list = TaskListRect();
+            if (!list.HasValue) return true;
+
+            var listCenter = list.Value.Left + list.Value.Width / 2;
+            var barCenter = taskbar.Left + taskbar.Width / 2;
+            var centerTolerance = Math.Max(60, taskbar.Width / 12);
+            if (Math.Abs(listCenter - barCenter) <= centerTolerance) return true;
+            if (list.Value.Left - taskbar.Left < taskbar.Width * 0.2) return false;
+            return Math.Abs(listCenter - barCenter) < taskbar.Width * 0.1;
+        }
+
         /// <summary>任务列表（应用图标区）的右边缘；拿不到时返回任务栏左侧 55% 处。</summary>
         public static int TaskListRight(Rectangle taskbar)
         {

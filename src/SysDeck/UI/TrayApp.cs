@@ -32,7 +32,7 @@ namespace SysDeck.UI
             toggle.Click += (s, e) => strip.ToggleVisible();
 
             var widgetItem = new ToolStripMenuItem("桌面悬浮窗") { CheckOnClick = true, Checked = settings.DesktopWidget };
-            widgetItem.CheckedChanged += (s, e) => SetWidget(widgetItem.Checked, widgetItem);
+            widgetItem.CheckedChanged += (s, e) => SetWidget(widgetItem.Checked, widgetItem, strip);
 
             var osdItem = new ToolStripMenuItem("游戏内 OSD") { CheckOnClick = true, Checked = settings.RtssOsd };
             osdItem.CheckedChanged += (s, e) => strip.SetOsd(osdItem.Checked);
@@ -68,10 +68,10 @@ namespace SysDeck.UI
 
             _icon.DoubleClick += (s, e) => strip.ToggleVisible();
 
-            if (settings.DesktopWidget) SetWidget(true, widgetItem);
+            if (settings.DesktopWidget) SetWidget(true, widgetItem, strip);
         }
 
-        private void SetWidget(bool on, ToolStripMenuItem item)
+        private void SetWidget(bool on, ToolStripMenuItem item, TaskbarStrip strip)
         {
             _settings.DesktopWidget = on;
             _settings.Save();
@@ -80,7 +80,7 @@ namespace SysDeck.UI
             {
                 if (_widget == null || _widget.IsDisposed)
                 {
-                    _widget = new DesktopWidget(_sampler, _settings);
+                    _widget = new DesktopWidget(_sampler, _settings, strip);
                     _widget.WidgetHidden += () =>
                     {
                         _settings.DesktopWidget = false;
