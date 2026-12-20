@@ -3077,7 +3077,8 @@ namespace SysDeck
             // 整屏实拍：看长条 + 详情面板在桌面上的真实样子
             Shot(Path.Combine(directory, "start-screen.png"));
 
-            // 一键加速：自己开一块面板、把光标放进去，点面板里的「一键加速」那一格
+            // 动作块三块（清缓存 / 内存优化 / 退出）：只验热区几何命中，不真点——
+            // 「退出」那一格按下去就弹确认框（M9 起一键加速挪到长条右侧火箭，不在面板里了）
             main.CloseIsland();
             for (var i = 0; i < 45; i++) { Application.DoEvents(); Thread.Sleep(10); }
             main.ShowSettingsPanel();
@@ -3086,83 +3087,25 @@ namespace SysDeck
             if (panel != null)
             {
                 var mouseFlags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
-                var muDown = typeof(UI.IslandPanel).GetMethod("OnMouseDown", mouseFlags);
-                var muAct = typeof(UI.IslandPanel).GetMethod("OnMouseUp", mouseFlags);
                 var hitProbe = typeof(UI.IslandPanel).GetMethod("HitTest", mouseFlags);
-                log.Check("反射取到 IslandPanel.OnMouseDown/OnMouseUp/HitTest",
-                    muDown != null && muAct != null && hitProbe != null, "改名的话下面的点击和热区全是空转");
-
-                // 真实光标要停在面板里：面板有「鼠标离开就收」的规矩，光标在外面会被自动关掉
-                var center = panel.PointToScreen(new Point(panel.Width / 2, panel.Height / 2));
-                SetCursorPos(center.X, center.Y);
-
-                // 扫出「一键加速」那一格的真实位置，不再写死 (264,63)；
-                // 布局一改（按钮大小/边距）写死的坐标就点到别的格子上，测出来的东西全是别处的。
-                var boostCell = Point.Empty;
-                var boostFound = false;
+                log.Check("反射取到 IslandPanel.HitTest", hitProbe != null, "改名的话下面的热区断言全是空转");
+                var actionHit = new bool[3];
                 if (hitProbe != null)
                 {
-                    for (var gy = 0; gy < panel.Height && !boostFound; gy += 4)
-                    {
-                        for (var gx = 0; gx < panel.Width; gx += 4)
+                    for (var gy = 0; gy < panel.Height; gy += 3)
+                        for (var gx = 0; gx < panel.Width; gx += 3)
                         {
                             var idx = (int)(hitProbe.Invoke(panel, new object[] { new Point(gx, gy) }) ?? -99);
-                            if (idx == 2) { boostCell = new Point(gx + 1, gy + 1); boostFound = true; break; }
+                            if (idx >= 0 && idx < 3) actionHit[idx] = true;
                         }
-                    }
                 }
-                log.Check("扫描到「一键加速」热区", boostFound, boostFound ? boostCell.ToString() : "没扫到");
-                log.Info($"一键加速格 位置={boostCell} 面板={panel.Bounds}");
-
-                // 面板要求按下和松开落在同一格，自检也照真实点击走一遍
-                if (boostFound)
+                log.Check("动作块三块热区都能命中", actionHit[0] && actionHit[1] && actionHit[2],
+                    $"清缓存={actionHit[0]} 内存优化={actionHit[1]} 退出={actionHit[2]}");
+                if (panel is GlassForm sgActions && !panel.IsDisposed)
                 {
-                    var click = new MouseEventArgs(MouseButtons.Left, 1, boostCell.X, boostCell.Y, 0);
-                    muDown?.Invoke(panel, new object[] { click });
-                    muAct?.Invoke(panel, new object[] { click });
+                    try { Save(sgActions, Path.Combine(directory, "start-panel-boosted.png")); }
+                    catch (Exception ex) { log.Info($"动作块截图失败：{ex.GetType().Name}"); }
                 }
-
-                var sawDialog = false;
-                var sawBusy = false;
-                for (var i = 0; i < 8; i++)
-                {
-                    Application.DoEvents();
-                    Thread.Sleep(20);
-                    if (FindFormOfType<UI.NoticeForm>() != null || FindFormOfType<UI.ConfirmForm>() != null) sawDialog = true;
-                    if (FindFormOfType<UI.IslandPanel>() != null) sawBusy = true;
-                }
-
-                var flashingProp = typeof(UI.IslandPanel).GetProperty("BoostFlashing", mouseFlags);
-                log.Check("反射取到 BoostFlashing", flashingProp != null);
-
-                // 「加速完成」只亮 2.2 秒，点完先等它落到完成态再判；面板刚重建时偶尔吃不到第一下，补点一次
-                UI.IslandPanel? stillOpen = null;
-                var flashing = false;
-                for (var attempt = 0; attempt < 2 && !flashing; attempt++)
-                {
-                    if (attempt > 0 && boostFound)
-                    {
-                        var again = new MouseEventArgs(MouseButtons.Left, 1, boostCell.X, boostCell.Y, 0);
-                        muDown?.Invoke(panel, new object[] { again });
-                        muAct?.Invoke(panel, new object[] { again });
-                    }
-
-                    for (var i = 0; i < 55; i++) { Application.DoEvents(); Thread.Sleep(20); }
-
-                    stillOpen = FindFormOfType<UI.IslandPanel>();
-                    flashing = stillOpen != null && flashingProp != null && Equals(flashingProp.GetValue(stillOpen), true);
-                    if (FindFormOfType<UI.NoticeForm>() != null || FindFormOfType<UI.ConfirmForm>() != null) sawDialog = true;
-                }
-
-                log.Check("一键加速 不弹任何窗", !sawDialog);
-                log.Check("一键加速 期间显示「加速中」", sawBusy);
-                log.Check("一键加速 结束后显示「加速完成」", flashing, $"面板仍在={stillOpen != null}");
-                if (stillOpen is GlassForm sgBoost && !stillOpen.IsDisposed)
-                {
-                    try { Save(sgBoost, Path.Combine(directory, "start-panel-boosted.png")); }
-                    catch (Exception ex) { log.Info($"加速后面板截图失败：{ex.GetType().Name}"); }
-                }
-
                 // 主页面那颗「一键加速」：先「加速中…」，跑完短暂显示「加速完成」，再自动回到「一键加速」
                 var startBoost = typeof(UI.MainForm).GetMethod("StartBoost", mouseFlags);
                 var fBoosting = typeof(UI.MainForm).GetField("_boosting", mouseFlags);
@@ -3195,7 +3138,7 @@ namespace SysDeck
             }
             else
             {
-                log.Check("设置面板能打开（一键加速的前提）", false);
+                log.Check("设置面板能打开（动作块断言的前提）", false);
             }
 
             main.CloseIsland();                       // 后面测别的形态前先收掉面板
@@ -3588,14 +3531,12 @@ namespace SysDeck
             log.Check("自检 DryRun 下自动清理不动手", cacheOnly.before == cacheOnly.after,
                 $"前={cacheOnly.before} 后={cacheOnly.after}");
 
-            // 新布局：自动清理区不能压住上面三项系统缓存，也不能顶到进程区标题
-            var memType = typeof(UI.MemoryForm);
-
-            // 阈值 / 间隔是三选一按钮组，档位和按钮矩形都要对得上
-            var pctArr = memType.GetField("PctSteps",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)?.GetValue(null) as int[];
-            var minArr = memType.GetField("MinSteps",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)?.GetValue(null) as int[];
+            // 自动清理已并入设置面板（M12 起内存窗口里不再有这块），档位与按钮矩形改照设置面板验
+            var panelType = typeof(UI.IslandPanel);
+            const System.Reflection.BindingFlags Stat =
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            var pctArr = panelType.GetField("PctSteps", Stat)?.GetValue(null) as int[];
+            var minArr = panelType.GetField("MinSteps", Stat)?.GetValue(null) as int[];
             log.Check("阈值档位是 85/90/95",
                 pctArr != null && pctArr.Length == 3 && pctArr[0] == 85 && pctArr[1] == 90 && pctArr[2] == 95,
                 pctArr == null ? "读不到" : string.Join("/", pctArr));
@@ -3603,33 +3544,29 @@ namespace SysDeck
                 minArr != null && minArr.Length == 3 && minArr[0] == 15 && minArr[1] == 30 && minArr[2] == 60,
                 minArr == null ? "读不到" : string.Join("/", minArr));
 
-            var pctRectAt = memType.GetMethod("PctChipRect",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-            var minRectAt = memType.GetMethod("MinChipRect",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-            log.Check("反射取到单选钮矩形", pctRectAt != null && minRectAt != null, "改名的话下面几何断言是空转");
-            if (pctRectAt != null && minRectAt != null)
+            var chipAt = panelType.GetMethod("AutoChipRect", Stat);
+            var pctTop = (float)(panelType.GetField("AutoPctTop", Stat)?.GetRawConstantValue() ?? 0f);
+            var minTop = (float)(panelType.GetField("AutoMinTop", Stat)?.GetRawConstantValue() ?? 0f);
+            var contentRight = (float)(panelType.GetField("ContentRight", Stat)?.GetRawConstantValue() ?? 0f);
+            log.Check("反射取到设置面板自动清理区", chipAt != null && pctTop > 0f && minTop > 0f && contentRight > 0f,
+                "改名的话下面是空转");
+            if (chipAt != null && pctTop > 0f && minTop > 0f && contentRight > 0f)
             {
-                RectangleF ChipRect(System.Reflection.MethodInfo m, int i) => (RectangleF)m.Invoke(null, new object[] { i });
-                var p0 = ChipRect(pctRectAt, 0); var p1 = ChipRect(pctRectAt, 1); var p2 = ChipRect(pctRectAt, 2);
-                var m0 = ChipRect(minRectAt, 0); var m1 = ChipRect(minRectAt, 1); var m2 = ChipRect(minRectAt, 2);
+                RectangleF ChipRect(float top, int i) => (RectangleF)chipAt.Invoke(null, new object[] { top, i });
+                var p0 = ChipRect(pctTop, 0); var p1 = ChipRect(pctTop, 1); var p2 = ChipRect(pctTop, 2);
+                var m0 = ChipRect(minTop, 0); var m1 = ChipRect(minTop, 1); var m2 = ChipRect(minTop, 2);
                 log.Check("阈值三个单选不重叠", p0.Right <= p1.Left && p1.Right <= p2.Left,
                     $"{p0.Right}/{p1.Left} {p1.Right}/{p2.Left}");
                 log.Check("间隔三个单选不重叠", m0.Right <= m1.Left && m1.Right <= m2.Left,
                     $"{m0.Right}/{m1.Left} {m1.Right}/{m2.Left}");
-                log.Check("单选钮不出右边界", p2.Right <= 560f - 16f, $"右={p2.Right}");
+                log.Check("单选钮不出内容区", p2.Right <= contentRight && m2.Right <= contentRight,
+                    $"阈值右={p2.Right} 间隔右={m2.Right} 内容右={contentRight}");
+                log.Check("阈值行在间隔行上面", p0.Bottom <= m0.Top, $"阈值底={p0.Bottom} 间隔顶={m0.Top}");
             }
 
-            float MemConst(string name) => (float)memType.GetField(name,
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetRawConstantValue();
-            var rowHeight = (float)typeof(UI.GlassDialog).GetField("RowHeight",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetRawConstantValue();
-            log.Check("自动清理区没压住系统缓存三项",
-                MemConst("AutoTitleTop") >= MemConst("SysRowTop") + 3f * rowHeight,
-                $"标题={MemConst("AutoTitleTop")} 三项底={MemConst("SysRowTop") + 3f * rowHeight}");
-            log.Check("自动清理区没顶到进程区标题",
-                MemConst("AutoMinRow") + 22f <= MemConst("ProcTitleTop"),
-                $"单选底={MemConst("AutoMinRow") + 22f} 进程标题={MemConst("ProcTitleTop")}");
+            // 定时阈值清理的显示入口已经搬去设置页，内存页里没有 AutoTitleTop / AutoMinRow 了，
+            // 早先那两条"自动清理区没压住系统缓存三项 / 没顶到进程区标题"的断言跟着一起删掉
+            //（reflection 拿不到字段就是 null，`.!` 一解引用直接 NRE，整条 --starttest 报废）
 
             // ---- 截图让位：遮罩判据全是纯逻辑，直接喂参数验，不依赖屏幕上真有遮罩 ----
             log.Check("微信截图遮罩 认作遮罩",
