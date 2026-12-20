@@ -72,6 +72,8 @@ namespace SysDeck.UI{
          private readonly DateTime _appStarted;
          private BallForm? _ball;
          private MiniBar? _mini;
+         /// <summary>游戏（全屏）检测：命中时把长条切成竖排 OSD 样式。</summary>
+         private readonly GameWatcher _game;
          private bool _dialogOpen;
          private DetailForm? _detailForm;
          private MemoryForm? _memoryForm;
@@ -113,6 +115,8 @@ namespace SysDeck.UI{
          public MainForm(bool startInMini = false) {
              _settings = AppSettings.Load();
              _osd = new OsdService(BuildOsdLines);
+             _game = new GameWatcher();
+             _game.Changed += OnGameChanged;
             Theme.Set((ThemeKind)Num.Clamp(_settings.Theme, 0, 2));
              _startInMini = startInMini;
              _appStarted = DateTime.Now;
@@ -175,6 +179,7 @@ namespace SysDeck.UI{
                  _warmTimer.Start();
                  // OSD 开着就跟着起来；RTSS 不在也没关系，每秒自己试着连
                 if (_settings.OsdEnabled) _osd.SetEnabled(true);
+             _game.Start();
                  // 传感器还没好之前先用快速读数撑住画面                
                 Updater.EnsureServer();
                  // 把本机更新源拉起来（安装目录里有才做）                
@@ -251,6 +256,7 @@ namespace SysDeck.UI{
                  _trayMenu.Dispose();
                  trayIcon?.Dispose();
                  _osd.Dispose();
+             _game.Dispose();
                  _monitor?.Dispose();
                  _fps.Dispose();
                  _latency.Dispose();
@@ -302,7 +308,15 @@ namespace SysDeck.UI{
         }
          public AppSettings Settings => _settings;
 
-         /// <summary>游戏内 OSD 服务（设置页要读它的状态、切开关）。</summary>
+         /// <summary>
+        /// 游戏状态翻转：把小长条切成/切回竖排 OSD 样式。
+        /// 探测在 GameWatcher 的定时器里跑，回调已经在 UI 线程上。
+        /// </summary>
+        private void OnGameChanged(bool inGame) {
+            if (IsDisposed) return;
+            _mini?.SetGameMode(inGame);
+        }
+        /// <summary>游戏内 OSD 服务（设置页要读它的状态、切开关）。</summary>
          internal OsdService Osd => _osd;
 
          internal void SetOsdEnabled(bool on) {
@@ -1106,6 +1120,7 @@ namespace SysDeck.UI{
              if (mini == null || mini.IsDisposed) {
                  mini = new MiniBar(this);
                  _mini = mini;
+             mini.SetGameMode(_game.InGame);
                  mini.ExpandRequested += (_, _) => ShowIsland(mini);
                  mini.PinRequested += (_, _) => ToggleMiniPin();
                  mini.FormClosed += (_, _) => {

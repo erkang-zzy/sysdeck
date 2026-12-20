@@ -1669,6 +1669,18 @@ namespace SysDeck
             }
             File.WriteAllText(Path.Combine(directory, "ui-mini-pos.txt"),
                 $"mini={miniBar?.Bounds.ToString() ?? "null"} 主窗可见={main.Visible}");
+            // 游戏内样式：切到竖排 OSD（只留火箭、没有图钉），再切回来
+            if (miniBar is UI.MiniBar miniOsd)
+            {
+                miniOsd.SetGameMode(true);
+                for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                Save(miniOsd, Path.Combine(directory, "ui-mini-game.png"));
+                Capture(miniOsd, Path.Combine(directory, "ui-mini-game-live.png"));
+                File.WriteAllText(Path.Combine(directory, "ui-mini-game.txt"),
+                    $"bounds={miniOsd.Bounds} 游戏态={miniOsd.GameMode}");
+                miniOsd.SetGameMode(false);
+                for (var i = 0; i < 25; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            }
             File.WriteAllText(Path.Combine(directory, "ui-fps.txt"), main.DebugFpsText);
 
             // 长条箭头 → 四个动作按钮面板（要求：贴长条右上方）
