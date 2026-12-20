@@ -53,16 +53,19 @@ namespace SysDeck.Core
         public float FanRpm { get; private set; }
         public string FanName { get; private set; } = string.Empty;
 
-        public HardwareMonitor()
+        public HardwareMonitor(bool fanSensors = false)
         {
+            // 主板 + 控制器（EC/SuperIO）只为读风扇转速，实测占 8 MB 左右；
+            // 笔记本基本读不到风扇，所以默认不开，需要看的机器在 settings.ini 里开 fan_sensors=1。
             _computer = new Computer
             {
                 IsCpuEnabled = true,
                 IsGpuEnabled = true,
-                IsMemoryEnabled = true,
-                IsMotherboardEnabled = true,
+                // 内存用量我们自己用 PDH/FastStats 读，LHM 的 Memory 硬件整棵子树纯属白占（WMI + 传感器对象）
+                IsMemoryEnabled = false,
+                IsMotherboardEnabled = fanSensors,
                 IsStorageEnabled = false,
-                IsControllerEnabled = true
+                IsControllerEnabled = fanSensors
             };
 
             // 开驱动、枚举硬件这一趟也会碰 NVML（NVIDIA 设备就是这样被认出来的），
@@ -70,27 +73,7 @@ namespace SysDeck.Core
             try
             {
                 _computer.Open();
-
-                foreach (var hw in _computer.Hardware)
-                {
-                    switch (hw.HardwareType)
-                    {
-                        case HardwareType.Cpu:
-                            _cpu ??= hw;
-                            CpuName = hw.Name;
-                            break;
-                        case HardwareType.GpuNvidia:
-                        case HardwareType.GpuAmd:
-                        case HardwareType.GpuIntel:
-                            _gpu ??= hw;
-                            if (_gpu == hw) GpuName = hw.Name;
-                            break;
-                        case HardwareType.Memory:
-                            if (hw.Name.IndexOf("Total", StringComparison.OrdinalIgnoreCase) >= 0) _ram = hw;
-                            else if (hw.Name.IndexOf("Virtual", StringComparison.OrdinalIgnoreCase) >= 0) _vram = hw;
-                            break;
-                    }
-                }
+                CacheHardware();
             }
             catch (AccessViolationException)
             {
@@ -112,6 +95,39 @@ namespace SysDeck.Core
         private int _lastRefreshAt;
         private DateTime _cpuCooldownUntil = DateTime.MinValue;
         private int _cpuFailures;
+
+        /// <summary>缓存 CPU/GPU/内存硬件句柄（开、关、重开驱动后都要重跑一遍）。</summary>
+        private void CacheHardware()
+        {
+            _cpu = null;
+            _gpu = null;
+            _ram = null;
+            _vram = null;
+
+            foreach (var hw in _computer.Hardware)
+            {
+                switch (hw.HardwareType)
+                {
+                    case HardwareType.Cpu:
+                        _cpu ??= hw;
+                        if (_cpu == hw) CpuName = hw.Name;
+                        break;
+                    case HardwareType.GpuNvidia:
+                    case HardwareType.GpuAmd:
+                    case HardwareType.GpuIntel:
+                        if (_gpu == null)
+                        {
+                            _gpu = hw;
+                            GpuName = hw.Name;
+                        }
+                        break;
+                    case HardwareType.Memory:
+                        if (hw.Name.IndexOf("Total", StringComparison.OrdinalIgnoreCase) >= 0) _ram = hw;
+                        else if (hw.Name.IndexOf("Virtual", StringComparison.OrdinalIgnoreCase) >= 0) _vram = hw;
+                        break;
+                }
+            }
+        }
 
         /// <summary>CPU/内存读数是否处于保护期（驱动侧出错后短暂停手）。</summary>
         public bool CpuStale { get; private set; }

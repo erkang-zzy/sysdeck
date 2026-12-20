@@ -18,7 +18,7 @@ namespace SysDeck
 
             var settings = AppSettings.Load();
 
-            using var sampler = new Sampler();
+            using var sampler = new Sampler(settings.FanSensors);
             using var strip = new TaskbarStrip(sampler, settings);
             using var tray = new TrayApp(strip, sampler, settings);
 

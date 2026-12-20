@@ -31,6 +31,7 @@ namespace SysDeck.UI
         private bool _hover;
         private bool _autoBusy;
         private int _ticks;
+        private long _lastTrimAt;
 
         internal static void Log(string text)
         {
@@ -133,7 +134,32 @@ namespace SysDeck.UI
 
             UpdateOsd();
 
+            TryTrimWorkingSet();
+
             if (_ticks % 15 == 0) TryAutoCleanTimed();
+        }
+
+        /// <summary>
+        /// 界面全关、闲置时把自己的工作集交还系统：任务管理器里常驻内存会掉到 10 MB 量级。
+        /// 只是把冷页面换出去，私有内存不变，点开面板会重新换回来，所以最多 3 分钟做一次。
+        /// </summary>
+        private void TryTrimWorkingSet()
+        {
+            if (!_settings.TrimIdle || _ticks < 45) return;
+            if (_bubble != null && _bubble.Visible) return;
+            if (_settingsForm != null && _settingsForm.Visible) return;
+            if (_overlay != null && !_overlay.IsDisposed && _overlay.Visible) return;
+
+            if (_lastTrimAt != 0 && unchecked(Environment.TickCount - _lastTrimAt) < 3 * 60 * 1000) return;
+
+            long ws;
+            try { ws = Environment.WorkingSet; }
+            catch { return; }
+
+            if (ws < 45L * 1024 * 1024) return;
+
+            _lastTrimAt = Environment.TickCount;
+            WorkingSetTrim.Trim();
         }
 
         /// <summary>阈值 + 间隔的定时清理，照 SysPilot 的 TryAutoClean：只清缓存，静默跑。</summary>

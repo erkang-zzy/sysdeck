@@ -24,6 +24,15 @@ namespace SysDeck.Core
         /// <summary>自研游戏内 OSD（自己画的覆盖层，不依赖 RTSS）。</summary>
         public bool OsdOverlay = true;
 
+        /// <summary>空闲时把工作集交还系统（任务管理器里内存数字会变小，页面按需换回）。</summary>
+        public bool TrimIdle = true;
+
+        /// <summary>
+        /// 是否启用主板 / EC 传感器链（只为读风扇转速，实测多占约 8 MB）。
+        /// 笔记本基本读不到风扇，默认关；台式机或确认有 SuperIO 的机器可以开。
+        /// </summary>
+        public bool FanSensors;
+
         private static string Dir =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SysDeck");
 
@@ -62,6 +71,8 @@ namespace SysDeck.Core
                         case "widget_top": s.WidgetTopMost = value != "0"; break;
                         case "rtss_osd": s.RtssOsd = value != "0"; break;
                         case "osd_overlay": s.OsdOverlay = value != "0"; hasOverlayKey = true; break;
+                        case "trim_idle": s.TrimIdle = value != "0"; break;
+                        case "fan_sensors": s.FanSensors = value == "1"; break;
                     }
                 }
 
@@ -98,6 +109,8 @@ namespace SysDeck.Core
                 sb.AppendLine("widget_top=" + (WidgetTopMost ? "1" : "0"));
                 sb.AppendLine("rtss_osd=" + (RtssOsd ? "1" : "0"));
                 sb.AppendLine("osd_overlay=" + (OsdOverlay ? "1" : "0"));
+                sb.AppendLine("trim_idle=" + (TrimIdle ? "1" : "0"));
+                sb.AppendLine("fan_sensors=" + (FanSensors ? "1" : "0"));
                 File.WriteAllText(FilePath, sb.ToString(), Encoding.UTF8);
             }
             catch

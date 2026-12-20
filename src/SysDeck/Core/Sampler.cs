@@ -38,12 +38,12 @@ namespace SysDeck.Core
         private Thread? _thread;
         private volatile bool _running;
 
-        public Sampler()
+        public Sampler(bool fanSensors = false)
         {
             FastStats.Prime();
 
             // LHM 开驱动可能失败（非管理员/驱动被拦），失败就只跑快速读数。
-            try { _hardware = new HardwareMonitor(); }
+            try { _hardware = new HardwareMonitor(fanSensors); }
             catch { _hardware = null; }
 
             _running = true;
