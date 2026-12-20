@@ -29,7 +29,8 @@ namespace SysDeck.Core
 
         private static string? _dllPath;
         private static int _injectedIntoPid;
-        private static int _wantMode = ModeOff;
+        private static int _injectTries;
+        private static volatile int _wantMode = ModeOff;
         private static Thread? _watch;
         private static volatile bool _watching;
 
@@ -222,6 +223,7 @@ namespace SysDeck.Core
             var tid = GetWindowThreadProcessId(tray, out var pid);
             if (pid == 0 || tid == 0) return;
             if (pid == _injectedIntoPid) return;
+            _injectTries = 0;   // 换了个任务栏进程（explorer 重启）就重新计数
 
             var hMod = LoadLibraryW(dll);
             if (hMod == IntPtr.Zero) return;
@@ -234,15 +236,23 @@ namespace SysDeck.Core
                 var hook = SetWindowsHookExW(WhCallWndProc, proc, hMod, (int)tid);
                 if (hook == IntPtr.Zero) return;
 
+                bool delivered;
                 try
                 {
-                    SendMessageTimeoutW(tray, 0, IntPtr.Zero, IntPtr.Zero, SmtoAbortIfHung, 1500, out _);
+                    delivered = SendMessageTimeoutW(tray, 0, IntPtr.Zero, IntPtr.Zero, SmtoAbortIfHung, 1500, out _) != IntPtr.Zero;
                 }
                 finally
                 {
                     UnhookWindowsHookEx(hook);
                 }
 
+                // 消息没送达（任务栏线程忙着 / 超时）时 DLL 可能压根没被加载，
+                // 直接标"已注入"就再也不会重试，之后换档全静默失效。这里多试两次再认，
+                // 既不会因为一次超时废掉，也不会在失败时每 2.5 秒空转重注。
+                if (!delivered && ++_injectTries < 3) return;
+                if (!delivered) Diag.Write("注入消息连续未送达，先按已注入处理（explorer 重载后会重新注入）");
+
+                _injectTries = 0;
                 _injectedIntoPid = pid;
             }
             finally

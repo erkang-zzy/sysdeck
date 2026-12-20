@@ -207,7 +207,21 @@ namespace SysDeck.Core
                 json.Append("  \"MiniY\": ").Append(MiniY).Append("\n");
                 json.Append("}\n");
 
-                File.WriteAllText(FilePath, json.ToString(), new UTF8Encoding(false));
+                // 先写临时文件再原子替换：直接覆盖的话，写到一半被结束（关机 / 任务管理器结束进程）
+                // 就留下半截 JSON，下次启动解析失败会静默回到默认配置，用户的位置和开关全丢。
+                var temp = FilePath + ".tmp";
+                File.WriteAllText(temp, json.ToString(), new UTF8Encoding(false));
+                try
+                {
+                    if (File.Exists(FilePath)) File.Replace(temp, FilePath, null, true);
+                    else File.Move(temp, FilePath);
+                }
+                catch
+                {
+                    // 极端情况（目录不支持原子替换）退回直接写，至少别把配置丢掉
+                    File.WriteAllText(FilePath, json.ToString(), new UTF8Encoding(false));
+                    try { File.Delete(temp); } catch { }
+                }
             }
             catch
             {

@@ -176,6 +176,15 @@ class TapSite : public IObjectWithSite, public IVisualTreeServiceCallback2
 {public:
     TapSite() : _ref(1), _site(nullptr), _diag(nullptr), _service(nullptr), _logged(0) {}
 
+    // 会话被诊断层丢弃时，最后一个引用一放这里就会被调用：
+    // 必须把 g_site 清掉，否则档位监视线程会拿着已经释放的对象调 Dispatcher()（野指针必崩 explorer）；
+    // 同时把会话期间攒下的所有 COM 引用还回去，不然每断一次会话就漏一批对象。
+    ~TapSite()
+    {
+        if (g_site == this) g_site = nullptr;
+        DetachSession(true);
+    }
+
     IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override
     {
         if (!ppv) return E_POINTER;
@@ -199,9 +208,8 @@ class TapSite : public IObjectWithSite, public IVisualTreeServiceCallback2
 
     IFACEMETHODIMP SetSite(IUnknown* site) override
     {
-        if (_service) { _service->Release(); _service = nullptr; }
-        if (_diag) { _diag->Release(); _diag = nullptr; }
-        if (_site) { _site->Release(); _site = nullptr; }
+        // 先把上一轮会话的引用全放掉（含 dispatcher 和上一棵树的节点对象）
+        DetachSession(true);
 
         if (!site) { Log(L"SetSite(nullptr)：会话断开"); return S_OK; }
         _site = site; _site->AddRef();
@@ -266,8 +274,10 @@ class TapSite : public IObjectWithSite, public IVisualTreeServiceCallback2
         // 于是用户一旦把鼠标滑过任务栏，我们就改成去刷那张预览窗的矩形——
         // 之后每次换档都打在没人看的地方：hr 全 0、日志全是"应用成功"，屏幕上却一动不动。
         const bool isFlyoutBg = isBg && name && lstrcmpiW(name, L"HoverFlyoutBackgroundControl") == 0;
-        // 只留关键节点的日志，整棵树全打会把日志刷爆
-        if (isBg || isFillName)
+        // 只留关键节点的日志，整棵树全打会把日志刷爆；
+        // 而且 Log 是同步写文件的，跑在 explorer 的 XAML 线程上——任务栏重建时会连来上百条，
+        // 所以这里再设一个上限：前 400 条照记（够定位问题），之后只记真正要改档的那几条。
+        if ((isBg || isFillName) && InterlockedIncrement(&_treeLogs) <= 400)
             Log(L"tree[%d] h=%08X%08X parent=%08X%08X type=%s name=%s",
                 (int)mutationType,
                 (unsigned)(element.Handle >> 32), (unsigned)element.Handle,
@@ -387,6 +397,30 @@ class TapSite : public IObjectWithSite, public IVisualTreeServiceCallback2
     IXamlDiagnostics* Diagnostics() const { return _diag; }
 
 private:
+    // 放掉会话相关的引用。includeElements = true 时连任务栏节点对象、原生刷、句柄一起放掉。
+    void DetachSession(bool includeElements)
+    {
+        if (_dispatcher) { _dispatcher->Release(); _dispatcher = nullptr; }
+        if (_service) { _service->Release(); _service = nullptr; }
+        if (_diag) { _diag->Release(); _diag = nullptr; }
+        if (_site) { _site->Release(); _site = nullptr; }
+
+        if (!includeElements) return;
+
+        if (_fillShape) { ((IUnknown*)_fillShape)->Release(); _fillShape = nullptr; }
+        if (_strokeShape) { ((IUnknown*)_strokeShape)->Release(); _strokeShape = nullptr; }
+        if (_bgObj) { _bgObj->Release(); _bgObj = nullptr; }
+        if (_origFill) { _origFill->Release(); _origFill = nullptr; }
+        if (_origStroke) { _origStroke->Release(); _origStroke = nullptr; }
+
+        _hasOrigFill = FALSE;
+        _hasOrigStroke = FALSE;
+        _fillHandle = 0;
+        _strokeHandle = 0;
+        _bgHandle = 0;
+        _bgGrid = 0;
+    }
+
     // 把 TaskbarBackground 的属性链打出来，看看有没有 Background
     void DumpPropertyChain(InstanceHandle h)
     {
@@ -720,6 +754,7 @@ private:
     IXamlDiagnostics* _diag;
     IVisualTreeService* _service;
     volatile LONG _logged;
+    volatile LONG _treeLogs = 0;   // 树事件日志上限计数（见 OnVisualTreeChange）
 
     // 悬停预览层（HoverFlyoutBackgroundControl）的底和它的模板根 Grid：
     // 只有几个槽，记满就丢最老的——目的只是别把它的 BackgroundFill 当成任务栏矩形。

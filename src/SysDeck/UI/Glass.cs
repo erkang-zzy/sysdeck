@@ -684,7 +684,11 @@ namespace SysDeck.UI
         /// <summary>
         /// 按尺寸复用位图：动画每帧尺寸都不同，如果每帧新 new 一张，
         /// 一次收起/展开要丢掉十几张 0.4MB 的位图，GC 一压上来就掉帧。
+        /// 上限只留 4 张：440×682 的面板一张就 1.2MB，留 10 张等于常驻十几 MB，
+        /// 而这些尺寸动画过后基本不会再回来——留"当前 + 最近三帧"够用。
         /// </summary>
+        private const int MaxFrames = 4;
+
         private Bitmap FrameFor(Size size)
         {
             var key = ((long)size.Width << 32) | (uint)size.Height;
@@ -695,7 +699,7 @@ namespace SysDeck.UI
             _frames[key] = bitmap;
             _frameOrder.Add(key);
 
-            while (_frameOrder.Count > 10)
+            while (_frameOrder.Count > MaxFrames)
             {
                 var oldest = _frameOrder[0];
                 _frameOrder.RemoveAt(0);
@@ -856,24 +860,51 @@ namespace SysDeck.UI
             ContentAlignment align = ContentAlignment.MiddleLeft)
         {
             using var brush = new SolidBrush(color);
-            using var format = new StringFormat(StringFormat.GenericTypographic)
+            g.DrawString(text, font, brush, rect, FormatFor(align));
+        }
+
+        // 对齐方式只有 9 种，每帧几十次 new StringFormat 纯属给 GC 添活。
+        // StringFormat 不是线程安全的，所以按线程缓存（绘制本来都在 UI 线程，自检里偶尔别的线程也算得对）。
+        [ThreadStatic] private static StringFormat?[]? _formats;
+
+        private static StringFormat FormatFor(ContentAlignment align)
+        {
+            var index = align switch
             {
-                Alignment = align switch
+                ContentAlignment.TopLeft => 0,
+                ContentAlignment.TopCenter => 1,
+                ContentAlignment.TopRight => 2,
+                ContentAlignment.MiddleLeft => 3,
+                ContentAlignment.MiddleCenter => 4,
+                ContentAlignment.MiddleRight => 5,
+                ContentAlignment.BottomLeft => 6,
+                ContentAlignment.BottomCenter => 7,
+                _ => 8,
+            };
+
+            _formats ??= new StringFormat?[9];
+            var cached = _formats[index];
+            if (cached != null) return cached;
+
+            var format = new StringFormat(StringFormat.GenericTypographic)
+            {
+                Alignment = (index % 3) switch
                 {
-                    ContentAlignment.MiddleRight or ContentAlignment.TopRight or ContentAlignment.BottomRight => StringAlignment.Far,
-                    ContentAlignment.TopCenter or ContentAlignment.MiddleCenter or ContentAlignment.BottomCenter => StringAlignment.Center,
+                    1 => StringAlignment.Center,
+                    2 => StringAlignment.Far,
                     _ => StringAlignment.Near
                 },
-                LineAlignment = align switch
+                LineAlignment = (index / 3) switch
                 {
-                    ContentAlignment.TopLeft or ContentAlignment.TopCenter or ContentAlignment.TopRight => StringAlignment.Near,
-                    ContentAlignment.BottomLeft or ContentAlignment.BottomCenter or ContentAlignment.BottomRight => StringAlignment.Far,
+                    0 => StringAlignment.Near,
+                    2 => StringAlignment.Far,
                     _ => StringAlignment.Center
                 },
                 Trimming = StringTrimming.EllipsisCharacter,
                 FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip
             };
-            g.DrawString(text, font, brush, rect, format);
+            _formats[index] = format;
+            return format;
         }
     }
 }

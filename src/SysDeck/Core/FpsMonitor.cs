@@ -113,13 +113,19 @@ namespace SysDeck.Core
 
         // ---------- RTSS 共享内存 ----------
 
+        // 连续拿不到 RTSS 共享内存的次数。没装 RTSS 的机器上 OpenExisting 每次都会抛异常，
+        // 按 600ms 空转等于一天抛十几万次异常（CPU 白烧、GC 白抖），所以失败要退避到 20 秒一次。
+        private int _rtssMiss;
+
         private void RtssLoop()
         {
             while (!_stopping)
             {
+                var ok = false;
                 try
                 {
                     ReadRtss();
+                    ok = true;
                 }
                 catch
                 {
@@ -127,7 +133,10 @@ namespace SysDeck.Core
                     _rtssFps = -1;
                 }
 
-                Thread.Sleep(600);
+                if (ok) _rtssMiss = 0;
+                else if (_rtssMiss < 8) _rtssMiss++;
+
+                Thread.Sleep(ok ? 600 : Math.Min(20000, 600 << Math.Min(_rtssMiss, 5)));
             }
         }
 
@@ -197,7 +206,9 @@ namespace SysDeck.Core
 
                         while (!_stopping)
                         {
-                            var hr = duplication.AcquireNextFrame(12, frameInfo, out var resource);
+                            // 25ms 只是"没新帧时的等待上限"：真有新帧，这个调用会立刻返回，
+                            // 所以数帧精度不受影响。以前写 12ms，桌面静止时等于每秒醒 80 次空转。
+                            var hr = duplication.AcquireNextFrame(25, frameInfo, out var resource);
                             if (hr == 0)
                             {
                                 if (resource != IntPtr.Zero) Marshal.Release(resource);

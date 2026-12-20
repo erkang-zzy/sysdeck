@@ -44,6 +44,13 @@ namespace SysDeck.Core
             "SnippingToolOverlay", "SnipasteOverlay", "PixPinOverlay"
         };
 
+        /// <summary>
+        /// 自己的进程号：进程活一辈子不会变。
+        /// 以前每 200ms 探一次都调 Process.GetCurrentProcess()，每次开一个 Process 句柄等 GC 收，
+        /// 句柄数和 GC 压力白涨——这里缓存一份。
+        /// </summary>
+        private static readonly uint SelfPid = (uint)Process.GetCurrentProcess().Id;
+
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
         [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
@@ -94,7 +101,7 @@ namespace SysDeck.Core
         {
             if (probes == null || probes.Count == 0) return false;
 
-            var self = (uint)Process.GetCurrentProcess().Id;
+            var self = SelfPid;
             var hit = false;
 
             // EnumWindows 本身就是从 Z 序最上层往下走，第一个命中的就是压在上面的那个
@@ -124,7 +131,13 @@ namespace SysDeck.Core
                 GetClassName(hwnd, cls, cls.Capacity);
 
                 string name = string.Empty;
-                try { name = Process.GetProcessById((int)pid).ProcessName; } catch { }
+                try
+                {
+                    // 用 using 放掉：GetProcessById 每调一次都持一个进程句柄，攒着就是句柄泄漏
+                    using var proc = Process.GetProcessById((int)pid);
+                    name = proc.ProcessName;
+                }
+                catch { }
 
                 if (LooksLikeOverlay(
                         hasCaption: (style & WsCaption) != 0,

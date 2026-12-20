@@ -94,6 +94,13 @@ namespace SysDeck
                 return;
             }
 
+            if (args.Length > 1 && args[0] == "--memdump")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("memdump", args[1], d => { RunMemDump(d); return 0; }));
+                return;
+            }
+
             if (args.Length > 0 && args[0] == "--poptest")
             {
                 Environment.Exit(RunIsolated("poptest", d => { RunPopupTest(); return 0; }));
@@ -1765,6 +1772,96 @@ namespace SysDeck
             File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "leaktest.log"), log.ToString());
             main.Close();
             RestoreSettings(leakBackup);
+            Application.Exit();
+        }
+
+        /// <summary>
+        /// 内存明细：把"私有提交到底花在哪"摊开——托管堆、各玻璃窗占着的整帧位图、GDI/USER 句柄、线程数。
+        /// 只做测量，不改任何设置（RunIsolated 已经把配置备份好）。
+        /// </summary>
+        private static void RunMemDump(string directory)
+        {
+            [System.Runtime.InteropServices.DllImport("user32.dll")]
+            static extern uint GetGuiResources(IntPtr hProcess, uint flags);
+
+            AppInit.Init();
+            Directory.CreateDirectory(directory);
+
+            var self = System.Diagnostics.Process.GetCurrentProcess();
+            var log = new System.Text.StringBuilder();
+
+            long FrameBytes()
+            {
+                long total = 0;
+                var field = typeof(UI.GlassForm).GetField("_frames",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                if (field == null) return -1;
+
+                foreach (var form in Application.OpenForms.Cast<Form>().ToArray())
+                {
+                    if (form is not UI.GlassForm) continue;
+                    if (field.GetValue(form) is not System.Collections.Generic.Dictionary<long, Bitmap> frames) continue;
+                    foreach (var bmp in frames.Values) total += (long)bmp.Width * bmp.Height * 4;
+                }
+
+                return total;
+            }
+
+            void Dump(string tag)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                Pump(250);
+                self.Refresh();
+
+                var ws = self.WorkingSet64 / 1048576.0;
+                var priv = self.PrivateMemorySize64 / 1048576.0;
+                var heap = GC.GetTotalMemory(false) / 1048576.0;
+                var frames = FrameBytes() / 1048576.0;
+                var forms = Application.OpenForms.Count;
+                log.AppendLine($"{tag}: ws={ws:0.0}MB 私有={priv:0.0}MB 托管堆={heap:0.0}MB " +
+                               $"整帧位图={frames:0.0}MB 窗口={forms} 线程={self.Threads.Count} " +
+                               $"句柄={self.HandleCount} gdi={GetGuiResources(self.Handle, 0)} " +
+                               $"user={GetGuiResources(self.Handle, 1)} " +
+                               $"GC0/1/2={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}");
+            }
+
+            var main = new MainForm();
+            main.Show();
+            Pump(1600);                 // 等传感器初始化 + 第一轮读数走完
+            Dump("主窗启动 1.6s");
+
+            // 收成小长条：主窗藏起来、长条起来，看常驻形态的底
+            main.CollapseToMini();
+            Pump(900);
+            Dump("收成小长条");
+
+            // 动作面板反复开合：这是唯一的"频繁创建/销毁分层窗口"路径，
+            // 分几个节点各记一次，看私有提交是"一次到位的池"还是"每次漏一点"。
+            for (var i = 1; i <= 20; i++)
+            {
+                main.ShowIsland(main.FindMiniBar() as Form ?? (Form)main);
+                Pump(420);
+                main.CloseIsland();
+                Pump(320);
+
+                if (i == 1 || i == 5 || i == 10 || i == 20) Dump($"面板开合 {i} 次后");
+            }
+
+            // 详情页开一次：它是另一个玻璃窗，带自己的整帧位图
+            main.OpenDetailDialog();
+            Pump(600);
+            // Application.OpenForms 不能在遍历时被关窗改掉，先抄一份
+            foreach (var form in Application.OpenForms.Cast<Form>().ToArray())
+                if (form is UI.DetailForm detail) detail.Close();
+            Pump(400);
+            Dump("详情页开合后");
+
+            var path = Path.Combine(directory, "memdump.log");
+            File.WriteAllText(path, log.ToString());
+            Console.WriteLine(log.ToString());
+            main.Close();
             Application.Exit();
         }
 
