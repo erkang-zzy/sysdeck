@@ -329,7 +329,16 @@ namespace SysDeck.UI
 
             ApplyPinState();
             FitToItems();
+            if (_placed) PlaceOsdIfGame();
             Render();
+        }
+
+        /// <summary>进/出游戏态后把窗口挪到对应位置（OSD 在右上角；退出游戏回顶部正中）。</summary>
+        private void PlaceOsdIfGame()
+        {
+            var area = Screen.FromRectangle(new Rectangle(Left + Width / 2, Top, 1, 1)).WorkingArea;
+            var p = _gameMode ? OsdLocation(Size, area) : new Point(area.Left + (area.Width - Width) / 2, area.Top + TargetTop());
+            Location = ClampToArea(p, area);
         }
 
         internal bool GameMode => _gameMode;
@@ -433,7 +442,11 @@ namespace SysDeck.UI
             if (_placed)
             {
                 var area = Screen.FromRectangle(new Rectangle(centerX, top, 1, 1)).WorkingArea;
-                Location = ClampToArea(new Point(centerX - physical / 2, top), area);
+                Location = ClampToArea(
+                    _gameMode
+                        ? OsdLocation(new Size(physical, height), area)
+                        : new Point(centerX - physical / 2, top),
+                    area);
             }
 
             // 改完尺寸必须自己推一帧：分层窗口的像素不是系统画的，
@@ -441,6 +454,18 @@ namespace SysDeck.UI
             Diag($"FitToItems 改尺寸 -> {physical}x{height} at ({Left},{Top}) collapsed={_collapsed}");
             ForceRender();
         }
+
+        /// <summary>
+        /// OSD 卡片的落点：屏幕右上角，离顶边和右边各留 12px。
+        /// 顶部正中是最差的位置——很多游戏把 boss 血条、任务提示摆在那儿，正中央又正好压视线。
+        /// </summary>
+        private Point OsdLocation(Size size, Rectangle area)
+        {
+            var margin = (int)Math.Round(OsdMarginLogical * _dpi);
+            return new Point(area.Right - size.Width - margin, area.Top + margin);
+        }
+
+        private const float OsdMarginLogical = 12f;
 
         private Point ClampToArea(Point p, Rectangle area) => new(
             Num.Clamp(p.X, area.Left, Math.Max(area.Left, area.Right - Width)),
