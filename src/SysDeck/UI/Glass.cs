@@ -102,6 +102,9 @@ namespace SysDeck.UI
         private Bitmap _frame;
         private Size _frameSize = Size.Empty;
 
+        private Timer _settle;
+        private int _settleTicks;
+
         private IntPtr _screenDc, _memDc, _dib, _oldBitmap, _bits;
         private int _canvasW, _canvasH;
         private Size _clipSize = Size.Empty;
@@ -243,6 +246,29 @@ namespace SysDeck.UI
         }
 
         protected void ForceRender() => Render();
+
+        /// <summary>
+        /// 刚 Show 出来时第一次 UpdateLayeredWindow 有时不生效（窗口已可见但画面还是透明），
+        /// 隔几帧补推两三次即可稳定，避免"要点一下才出现"。
+        /// </summary>
+        protected void RenderSoon(int times = 3)
+        {
+            if (IsDisposed) return;
+
+            if (_settle == null)
+            {
+                _settle = new Timer { Interval = 70 };
+                _settle.Tick += (s, e) =>
+                {
+                    if (++_settleTicks >= times || !Visible) _settle.Stop();
+                    Render();
+                };
+            }
+
+            _settleTicks = 0;
+            _settle.Stop();
+            _settle.Start();
+        }
 
         private void Push()
         {
@@ -412,6 +438,9 @@ namespace SysDeck.UI
         {
             if (disposing)
             {
+                _settle?.Stop();
+                _settle?.Dispose();
+                _settle = null;
                 ReleaseSurface();
                 _frame?.Dispose();
                 _frame = null;

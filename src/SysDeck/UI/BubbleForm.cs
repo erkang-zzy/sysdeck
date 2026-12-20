@@ -16,8 +16,9 @@ namespace SysDeck.UI
         private readonly MemoryStats _stats;
 
         private readonly Rectangle _primary = new Rectangle(20, 176, 280, 38);
-        private readonly Rectangle _hide = new Rectangle(20, 226, 136, 30);
-        private readonly Rectangle _quit = new Rectangle(164, 226, 136, 30);
+        private readonly Rectangle _settingsButton = new Rectangle(20, 226, 88, 30);
+        private readonly Rectangle _hide = new Rectangle(116, 226, 88, 30);
+        private readonly Rectangle _quit = new Rectangle(212, 226, 88, 30);
 
         private string _status = "";
         private bool _busy;
@@ -71,6 +72,7 @@ namespace SysDeck.UI
             Location = new Point(x, y);
             Show(strip);
             Activate();
+            RenderSoon();
         }
 
         public void RefreshMemory()
@@ -147,6 +149,7 @@ namespace SysDeck.UI
                 _primary.X + (_primary.Width - sizeText.Width) / 2f,
                 _primary.Y + (_primary.Height - sizeText.Height) / 2f - 1);
 
+            DrawGhost(g, _settingsButton, "设置");
             DrawGhost(g, _hide, "隐藏");
             DrawGhost(g, _quit, "退出");
         }
@@ -164,7 +167,8 @@ namespace SysDeck.UI
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
-            Cursor = _primary.Contains(e.Location) || _hide.Contains(e.Location) || _quit.Contains(e.Location)
+            Cursor = _primary.Contains(e.Location) || _settingsButton.Contains(e.Location)
+                     || _hide.Contains(e.Location) || _quit.Contains(e.Location)
                 ? Cursors.Hand
                 : Cursors.Default;
             base.OnMouseMove(e);
@@ -178,6 +182,11 @@ namespace SysDeck.UI
                 _status = "正在深度清理…";
                 Render();
                 _owner.RunClean(false);
+            }
+            else if (_settingsButton.Contains(e.Location))
+            {
+                Hide();
+                _owner.ShowSettings();
             }
             else if (_hide.Contains(e.Location))
             {
@@ -202,3 +211,4 @@ namespace SysDeck.UI
         }
     }
 }
+

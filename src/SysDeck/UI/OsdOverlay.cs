@@ -92,7 +92,7 @@ namespace SysDeck.UI
             var target = new Rectangle(screen.Left + 26, screen.Top + 26, Width, Height);
             if (Bounds != target) Bounds = target;
 
-            if (!Visible) Show();
+            if (!Visible) { Show(); RenderSoon(3); }
 
             // 顶上还有别的置顶窗（例如我们自己的弹层）时重新抬一次，保证压在游戏画面上
             if (TopMost) SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); // HWND_TOPMOST|NOSIZE|NOMOVE|NOACTIVATE

@@ -24,6 +24,8 @@ namespace SysDeck.UI
         private readonly Timer _tick;
 
         private BubbleForm _bubble;
+        private SettingsForm _settingsForm;
+        internal TrayApp Tray;
         private string _toast = "";
         private DateTime _toastUntil;
         private bool _hover;
@@ -61,6 +63,16 @@ namespace SysDeck.UI
             {
                 Reposition();
                 _tick.Start();
+
+#if DEBUG
+                // 调试钩子：免手动点开设置面板
+                if (Environment.GetEnvironmentVariable("SYSDECK_OPEN_SETTINGS") == "1")
+                {
+                    var once = new Timer { Interval = 1200 };
+                    once.Tick += (a, b) => { once.Stop(); once.Dispose(); ShowSettings(); };
+                    once.Start();
+                }
+#endif
             };
 
             // 自研 OSD 是常态，配置里开着就先把窗建好（不显示，等前台全屏才露头）
@@ -393,6 +405,23 @@ namespace SysDeck.UI
             }
         }
 
+        /// <summary>设置面板（条宽/阈值/间隔/开关）；托盘菜单和弹层都能打开。</summary>
+        public void ShowSettings()
+        {
+            if (_settingsForm == null || _settingsForm.IsDisposed)
+                _settingsForm = new SettingsForm(_settings, this, Tray);
+
+            _bubble?.Hide();
+            _settingsForm.ShowNear(this);
+        }
+
+        /// <summary>设置改动后立刻重排并重画（条宽/网速开关会变）。</summary>
+        public void ApplySettings()
+        {
+            Reposition();
+            Render();
+        }
+
         public void RunClean(bool auto)
         {
             if (_autoBusy) return;
@@ -445,6 +474,7 @@ namespace SysDeck.UI
             {
                 _tick?.Dispose();
                 _bubble?.Dispose();
+                _settingsForm?.Dispose();
                 _osd?.Dispose();
                 _overlay?.Dispose();
                 _stats?.Dispose();

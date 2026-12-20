@@ -11,12 +11,16 @@ namespace SysDeck.UI
         private readonly NotifyIcon _icon;
         private readonly Sampler _sampler;
         private readonly AppSettings _settings;
+        private readonly TaskbarStrip _strip;
+        private readonly ToolStripMenuItem _widgetItem;
         private DesktopWidget _widget;
 
         public TrayApp(TaskbarStrip strip, Sampler sampler, AppSettings settings)
         {
             _sampler = sampler;
             _settings = settings;
+            _strip = strip;
+            strip.Tray = this;
 
             var menu = new ContextMenuStrip
             {
@@ -33,6 +37,10 @@ namespace SysDeck.UI
 
             var widgetItem = new ToolStripMenuItem("桌面悬浮窗") { CheckOnClick = true, Checked = settings.DesktopWidget };
             widgetItem.CheckedChanged += (s, e) => SetWidget(widgetItem.Checked, widgetItem, strip);
+            _widgetItem = widgetItem;
+
+            var settingsItem = new ToolStripMenuItem("设置…");
+            settingsItem.Click += (s, e) => strip.ShowSettings();
 
             var osdItem = new ToolStripMenuItem("游戏内 OSD（SysDeck 自绘）")
             {
@@ -63,6 +71,7 @@ namespace SysDeck.UI
             menu.Items.Add(widgetItem);
             menu.Items.Add(osdItem);
             menu.Items.Add(rtssItem);
+            menu.Items.Add(settingsItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(clean);
             menu.Items.Add(startupItem);
@@ -81,6 +90,18 @@ namespace SysDeck.UI
             _icon.DoubleClick += (s, e) => strip.ToggleVisible();
 
             if (settings.DesktopWidget) SetWidget(true, widgetItem, strip);
+        }
+
+        /// <summary>设置面板/菜单共用：开或关桌面悬浮条，并同步菜单勾选。</summary>
+        public void SetWidgetState(bool on)
+        {
+            if (_widgetItem.Checked != on)
+            {
+                _widgetItem.Checked = on;   // 走 CheckedChanged，统一到 SetWidget
+                return;
+            }
+
+            SetWidget(on, _widgetItem, _strip);
         }
 
         private void SetWidget(bool on, ToolStripMenuItem item, TaskbarStrip strip)
@@ -110,7 +131,7 @@ namespace SysDeck.UI
             }
         }
 
-        private static bool AutoStartEnabled()
+        internal static bool AutoStartEnabled()
         {
             try
             {
@@ -121,7 +142,7 @@ namespace SysDeck.UI
             catch { return false; }
         }
 
-        private static void SetAutoStart(bool on)
+        internal static void SetAutoStart(bool on)
         {
             try
             {
