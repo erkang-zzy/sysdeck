@@ -1359,7 +1359,7 @@ namespace SysDeck.UI{
              Render();
              
         }
-         private void ToggleVisible() {
+         internal void ToggleVisible() {
              if (Visible) {
                  // 主页面收起来就回到小长条（三态里长条是"常态"）                
                 CollapseToMini();

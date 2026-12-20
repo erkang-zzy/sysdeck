@@ -20,66 +20,70 @@ namespace SysDeck.UI
     }
 
     /// <summary>
-    /// 点小长条后展开的详情面板：上面两行三列的主操作，下面就是原来设置页里的全部设置
-    /// （显示内容、置顶、开机自启、主题、透明度、检查更新），最底一行物理内存 / 运行时长。
-    /// 底板跟着主题走，默认是和白面主页面一样的毛玻璃。
+    /// 点小长条后展开的详情面板：上面一行三块主操作（清缓存 / 内存优化 / 退出），
+    /// 中间是原来设置页里的全部设置（显示内容、置顶 / 开机自启 / 放至托盘 / 检查更新 两行两列、
+    /// 主题、透明度），最底一行物理内存 / 运行时长。
+    /// 一键加速不在这里：它是小长条右侧那颗火箭。底板跟着主题走，默认暖砂。
     /// </summary>
     public sealed class IslandPanel : GlassForm
     {
         // ---------- 布局（逻辑像素） ----------
         private const float WidthLogical = 320f;
-        private const float HeightLogical = 478f;
+        private const float HeightLogical = 430f;
         private const float PadX = 16f;
 
         private const float TitleTop = 4f;
         private const float ActionTop = 30f;
         private const float ActionCellH = 52f;
-        private const float ActionRowGap = 8f;
-        private const float ActionInset = 8f;
+        private const float ActionInset = 14f;
         private const float ActionGapX = 8f;
 
-        private const float Sep1Y = 150f;
-        private const float Sec1Top = 154f;
-        private const float ChipTop = 172f;
+        private const float Sep1Y = 90f;
+        private const float Sec1Top = 94f;
+        private const float ChipTop = 112f;
         private const float ChipH = 24f;
         private const float ChipGapY = 5f;
         private const float ChipGapX = 6f;
 
-        private const float Sep2Y = 262f;
-        private const float Row1Top = 268f;
-        private const float Row2Top = 296f;
-        private const float RowH = 26f;
+        // 置顶 / 开机自启 / 放至托盘 / 检查更新：两行两列
+        private const float Sep2Y = 202f;
+        private const float GridTop = 208f;
+        private const float GridCellH = 28f;
+        private const float GridGapX = 8f;
+        private const float GridGapY = 6f;
 
-        private const float Sep3Y = 330f;
-        private const float Sec3Top = 334f;
-        private const float SegTop = 350f;
+        private const float Sep3Y = 278f;
+        private const float Sec3Top = 282f;
+        private const float SegTop = 298f;
         private const float SegH = 26f;
-        private const float OpacityTop = 384f;
-        private const float TrackTop = 400f;
+        private const float OpacityTop = 332f;
+        private const float TrackTop = 348f;
 
-        private const float Sep4Y = 428f;
-        private const float InfoTop = 434f;
+        private const float Sep4Y = 380f;
+        private const float InfoTop = 386f;
         private const float InfoH = 22f;
 
         // ---------- 热区编号 ----------
         private const int HitNone = -1;
         private const int HitClose = 6;
-        private const int HitBoost = 2;
         private const int HitTopMost = 20;
         private const int HitAutoStart = 21;
+        private const int HitToTray = 22;
+        private const int HitCheckUpdate = 23;
         private const int HitThemeBase = 30;
         private const int HitSlider = 40;
         private const int HitChipBase = 50;
 
-        private static readonly string[] ActionLabels = { "清缓存", "内存优化", "一键加速", "检查更新", "放至托盘", "退出" };
+        private static readonly string[] ActionLabels = { "清缓存", "内存优化", "退出" };
 
-        /// <summary>格子和图标的对应：0 清缓存(刷子) / 1 内存优化 / 2 一键加速(火箭) / 3 检查更新 / 4 托盘 / 5 退出。</summary>
+        /// <summary>上面一行只有三块：0 清缓存(刷子) / 1 内存优化 / 2 退出(电源)。</summary>
+        private const int ActionCount = 3;
+
         private static int GlyphFor(int slot) => slot switch
         {
             0 => 2,
             1 => 1,
-            2 => 0,
-            _ => slot
+            _ => 5
         };
 
         private sealed record Chip(string Key, string Text, Func<bool> Get, Action<bool> Set);
@@ -100,16 +104,11 @@ namespace SysDeck.UI
         private readonly Timer _watch;
 
         private bool _closing;
-        private bool _busy;
         private bool _draggingSlider;
         private int _hover = HitNone;
         private int _press = HitNone;
         private int _outsideSince;
         private long _lastApply;
-        private int _boostDoneAt;
-
-        /// <summary>刚加速完的两秒内：动作格显示「✓ 加速完成」，这段时间面板不自动收。</summary>
-        private bool BoostFlashing => _boostDoneAt != 0 && unchecked(Environment.TickCount - _boostDoneAt) < 2200;
 
         // ---------- 点面板外面立刻收 ----------
         // 面板是 WS_EX_NOACTIVATE，压根不会被激活，所以收不到 Deactivate。
@@ -179,7 +178,7 @@ namespace SysDeck.UI
                 _lastLeftDown = down;
                 if (pressedNow && !_draggingSlider && CloseIfPressedOutside()) return;
 
-                if (_busy || _draggingSlider || BoostFlashing) return;
+                if (_draggingSlider) return;
 
                 // 鼠标在面板上、或者回到小长条上都不算离开：两者之间来回移动不该把面板关掉
                 var cursor = Cursor.Position;
@@ -267,13 +266,23 @@ namespace SysDeck.UI
 
         private static RectangleF ActionRect(int index)
         {
-            const float cellW = (WidthLogical - ActionInset * 2f - ActionGapX * 2f) / 3f;
-            var col = index % 3;
-            var row = index / 3;
+            const float cellW = (WidthLogical - ActionInset * 2f - ActionGapX * (ActionCount - 1)) / ActionCount;
             return new RectangleF(
-                ActionInset + col * (cellW + ActionGapX),
-                ActionTop + row * (ActionCellH + ActionRowGap),
+                ActionInset + index * (cellW + ActionGapX),
+                ActionTop,
                 cellW, ActionCellH);
+        }
+
+        /// <summary>设置四项：两行两列（0 置顶 / 1 开机自启 / 2 放至托盘 / 3 检查更新）。</summary>
+        private static RectangleF SettingCellRect(int index)
+        {
+            const float cellW = (WidthLogical - PadX * 2f - GridGapX) / 2f;
+            var col = index % 2;
+            var row = index / 2;
+            return new RectangleF(
+                PadX + col * (cellW + GridGapX),
+                GridTop + row * (GridCellH + GridGapY),
+                cellW, GridCellH);
         }
 
         private static RectangleF ChipRect(int index)
@@ -292,9 +301,6 @@ namespace SysDeck.UI
             const float w = (WidthLogical - PadX * 2f - 16f) / 3f;
             return new RectangleF(PadX + index * (w + 8f), SegTop, w, SegH);
         }
-
-        private static RectangleF SwitchRect(float top) =>
-            new(WidthLogical - PadX - 38f, top + 3f, 38f, 20f);
 
         private static RectangleF SliderTrack => new(PadX, TrackTop + 6f, WidthLogical - PadX * 2f, 8f);
 
@@ -324,8 +330,8 @@ namespace SysDeck.UI
             using (var dash = new Pen(Color.FromArgb(_hover == HitClose ? 240 : 170, pal.TextBody), 1.6f))
                 g.DrawLine(dash, close.Left + 7f, close.Top + close.Height / 2f, close.Right - 7f, close.Top + close.Height / 2f);
 
-            // 六项主操作（两行三列，做大）
-            for (var i = 0; i < Glyph.Count; i++) DrawAction(g, i, pal);
+            // 三项主操作（一行三块，做大）
+            for (var i = 0; i < ActionCount; i++) DrawAction(g, i, pal);
 
             DrawDivider(g, w, Sep1Y, pal);
 
@@ -335,9 +341,8 @@ namespace SysDeck.UI
 
             DrawDivider(g, w, Sep2Y, pal);
 
-            // 开关两行
-            DrawSwitchRow(g, w, Row1Top, "置顶（窗口与长条）", _main.IsTopMost, HitTopMost, pal);
-            DrawSwitchRow(g, w, Row2Top, "开机自启", AutoStart.IsEnabled(), HitAutoStart, pal);
+            // 设置四项：两行两列（三个小开关 + 一个检查更新按钮）
+            for (var i = 0; i < 4; i++) DrawSettingCell(g, i, pal);
 
             DrawDivider(g, w, Sep3Y, pal);
 
@@ -421,33 +426,81 @@ namespace SysDeck.UI
         private void DrawAction(Graphics g, int index, Palette pal)
         {
             var rect = ActionRect(index);
-            var active = !_busy || index == HitBoost;
-            var lit = index == _hover && !_busy;
+            var lit = index == _hover;
 
-            DrawEmboss(g, rect, 9f, pal, lit, active);
+            DrawEmboss(g, rect, 9f, pal, lit, true);
 
-            var iconAlpha = !active ? 90 : lit ? 255 : 226;
-            var textAlpha = !active ? 90 : lit ? 255 : 240;
-            var iconColor = Color.FromArgb(iconAlpha, pal.CellIcon);
-            var textColor = Color.FromArgb(textAlpha, pal.CellText);
-
-            // 跑完的这两秒用绿字点一下题，别再一闪就没了
-            if (index == HitBoost && BoostFlashing && !_busy)
-            {
-                iconColor = pal.Success;
-                textColor = pal.Success;
-            }
+            var iconColor = Color.FromArgb(lit ? 255 : 226, pal.CellIcon);
+            var textColor = Color.FromArgb(lit ? 255 : 240, pal.CellText);
 
             const float iconSize = 24f;
             var icon = new RectangleF(rect.X + (rect.Width - iconSize) / 2f, rect.Y + 7f, iconSize, iconSize);
             Glyph.Draw(g, GlyphFor(index), icon, iconColor, 1.5f);
 
-                var text = index == HitBoost && _busy ? "加速中…"
-                    : index == HitBoost && BoostFlashing ? "✓ 加速完成"
-                    : ActionLabels[index];
-            TextOut(g, text, _fAction, textColor,
+            TextOut(g, ActionLabels[index], _fAction, textColor,
                 new RectangleF(rect.X, rect.Y + 33f, rect.Width, 15f), ContentAlignment.MiddleCenter);
         }
+
+        /// <summary>
+        /// 设置区的一格：0 置顶 / 1 开机自启 / 2 放至托盘 是小开关（整格可点，开关在右边），
+        /// 3 检查更新是按钮（整格可点，文字居中）。
+        /// </summary>
+        private void DrawSettingCell(Graphics g, int index, Palette pal)
+        {
+            var rect = SettingCellRect(index);
+            var lit = _hover == SettingHit(index);
+
+            DrawEmboss(g, rect, 8f, pal, lit, true);
+
+            if (index == 3)
+            {
+                TextOut(g, "检查更新", _fChip, lit ? pal.AccentText : pal.CellText,
+                    new RectangleF(rect.X, rect.Y, rect.Width, rect.Height), ContentAlignment.MiddleCenter);
+                return;
+            }
+
+            var on = index switch
+            {
+                0 => _main.IsTopMost,
+                1 => AutoStart.IsEnabled(),
+                _ => !_main.Visible          // 主窗不在场 = 已经在托盘里
+            };
+
+            var text = index switch
+            {
+                0 => "置顶",
+                1 => "开机自启",
+                _ => "放至托盘"
+            };
+
+            TextOut(g, text, _fChip, on ? pal.CellText : Color.FromArgb(205, pal.CellText),
+                new RectangleF(rect.X + 10f, rect.Y, rect.Width - 56f, rect.Height), ContentAlignment.MiddleLeft);
+
+            // 小开关：32×17，比设置页原来那条 38×20 收一号，好塞进两列
+            const float swW = 32f, swH = 17f;
+            var sw = new RectangleF(rect.Right - 9f - swW, rect.Y + (rect.Height - swH) / 2f, swW, swH);
+
+            using (var path = RoundedPath(sw, swH / 2f))
+            {
+                using (var fill = new SolidBrush(on ? pal.Accent : pal.SwitchOff))
+                    g.FillPath(fill, path);
+                using var border = new Pen(on ? Color.FromArgb(0, 0, 0, 0) : Color.FromArgb(120, pal.TextMuted), 1f);
+                g.DrawPath(border, path);
+            }
+
+            var knobR = swH / 2f - 2f;
+            var knobX = on ? sw.Right - knobR - 2f : sw.Left + knobR + 2f;
+            using var knob = new SolidBrush(on ? pal.AccentText : Color.FromArgb(245, 255, 255, 255));
+            g.FillEllipse(knob, knobX - knobR, sw.Y + swH / 2f - knobR, knobR * 2f, knobR * 2f);
+        }
+
+        private static int SettingHit(int index) => index switch
+        {
+            0 => HitTopMost,
+            1 => HitAutoStart,
+            2 => HitToTray,
+            _ => HitCheckUpdate
+        };
 
         private void DrawChip(Graphics g, int index, Palette pal)
         {
@@ -480,35 +533,6 @@ namespace SysDeck.UI
 
             TextOut(g, _chips[index].Text, _fChip, on ? pal.ChipText : Color.FromArgb(190, pal.ChipText),
                 new RectangleF(rect.X + 24f, rect.Y, rect.Width - 28f, rect.Height), ContentAlignment.MiddleLeft);
-        }
-
-        private void DrawSwitchRow(Graphics g, float w, float top, string text, bool on, int hit, Palette pal)
-        {
-            var row = new RectangleF(PadX, top, w - PadX * 2f, RowH);
-
-            TextOut(g, text, _fRow, pal.TextBody, new RectangleF(row.X + 2f, row.Y, row.Width - 50f, row.Height));
-
-            var sw = SwitchRect(top);
-
-            // 只有开关本体是热区，悬停反馈也只给开关，别让整行看着都能点
-            if (_hover == hit)
-            {
-                using var ringPath = RoundedPath(RectangleF.Inflate(sw, 1.8f, 1.8f), sw.Height / 2f + 1.8f);
-                using var ring = new Pen(Color.FromArgb(150, pal.Accent), 1.6f);
-                g.DrawPath(ring, ringPath);
-            }
-            using (var path = RoundedPath(sw, sw.Height / 2f))
-            {
-                using (var fill = new SolidBrush(on ? pal.Accent : pal.SwitchOff))
-                    g.FillPath(fill, path);
-                using var border = new Pen(on ? Color.FromArgb(0, 0, 0, 0) : Color.FromArgb(120, pal.TextMuted), 1f);
-                g.DrawPath(border, path);
-            }
-
-            var knobR = sw.Height / 2f - 2.2f;
-            var knobX = on ? sw.Right - knobR - 2.2f : sw.Left + knobR + 2.2f;
-            using (var knob = new SolidBrush(on ? pal.AccentText : Color.FromArgb(245, 255, 255, 255)))
-                g.FillEllipse(knob, knobX - knobR, sw.Y + sw.Height / 2f - knobR, knobR * 2f, knobR * 2f);
         }
 
         private void DrawSegments(Graphics g, Palette pal)
@@ -576,13 +600,13 @@ namespace SysDeck.UI
             var point = new PointF(location.X / s, location.Y / s);
 
             if (CloseRect(WidthLogical).Contains(point)) return HitClose;
-            for (var i = 0; i < Glyph.Count; i++)
+            for (var i = 0; i < ActionCount; i++)
                 if (ActionRect(i).Contains(point)) return i;
             for (var i = 0; i < _chips.Count; i++)
                 if (_chipRects[i].Contains(point)) return HitChipBase + i;
-            // 置顶 / 开机自启：只有开关本体能点，文字那一整行不再算热区
-            if (SwitchRect(Row1Top).Contains(point)) return HitTopMost;
-            if (SwitchRect(Row2Top).Contains(point)) return HitAutoStart;
+            // 设置四项整格都是热区（小开关、检查更新按钮都在格子里）
+            for (var i = 0; i < 4; i++)
+                if (SettingCellRect(i).Contains(point)) return SettingHit(i);
             for (var i = 0; i < 3; i++)
                 if (_segRects[i].Contains(point)) return HitThemeBase + i;
             if (new RectangleF(SliderTrack.X, SliderTrack.Y - 8f, SliderTrack.Width, SliderTrack.Height + 16f).Contains(point)) return HitSlider;
@@ -599,7 +623,7 @@ namespace SysDeck.UI
                 return;
             }
 
-            var hit = _busy ? (HitTest(e.Location) == HitClose ? HitClose : HitNone) : HitTest(e.Location);
+            var hit = HitTest(e.Location);
             if (hit != _hover)
             {
                 _hover = hit;
@@ -624,7 +648,7 @@ namespace SysDeck.UI
         {
             if (e.Button == MouseButtons.Left) _press = HitTest(e.Location);
 
-            if (_press == HitSlider && !_busy)
+            if (_press == HitSlider)
             {
                 _draggingSlider = true;
                 _lastApply = 0;
@@ -648,7 +672,7 @@ namespace SysDeck.UI
                 {
                     var hit = HitTest(e.Location);
 
-                    // 按下和松开必须在同一格：防手滑从「退出」划到「一键加速」松手
+                    // 按下和松开必须在同一格：防手滑从「退出」划到「内存优化」松手
                     if (hit >= 0 && hit == _press) HandleClick(hit);
                 }
             }
@@ -679,6 +703,14 @@ namespace SysDeck.UI
                     _main.SetAutoStart(!AutoStart.IsEnabled());
                     Render();
                     return;
+                case HitToTray:
+                    ToggleToTray();
+                    return;
+                case HitCheckUpdate:
+                    // 收起面板再弹，免得浮在最上面挡提示窗
+                    ClosePanel();
+                    _main.CheckUpdates(true);
+                    return;
                 case HitSlider:
                     return;
             }
@@ -690,25 +722,25 @@ namespace SysDeck.UI
                 return;
             }
 
-            if (_busy) return;
-
-            switch (hit)
+            if (hit >= 0 && hit < ActionCount)
             {
-                case HitBoost:
-                    _ = SilentOptimizeAsync();
-                    return;
-                case 3:              // 检查更新：收起面板再弹，免得浮在最上面挡提示窗
-                    ClosePanel();
-                    _main.CheckUpdates(true);
-                    return;
-                case 4:
-                case 5:
-                case 0:
-                case 1:
-                    ClosePanel();
-                    _main.RunMiniAction(hit);
-                    return;
+                // 0 清缓存 / 1 内存优化 / 2 退出（退出自带二次确认窗）
+                ClosePanel();
+                _main.RunMiniAction(hit == 2 ? 5 : hit);
             }
+        }
+
+        /// <summary>放至托盘：主窗在场就收进托盘，已经在托盘（不在场）就把主窗叫回来。</summary>
+        private void ToggleToTray()
+        {
+            if (!_main.Visible)
+            {
+                _main.ToggleVisible();
+                return;
+            }
+
+            _main.CollapseToBall();
+            ClosePanel();
         }
 
         private void UpdateSlider(Point location)
@@ -735,37 +767,6 @@ namespace SysDeck.UI
         {
             for (var i = 0; i < _chips.Count; i++) _chipRects[i] = ChipRect(i);
             for (var i = 0; i < 3; i++) _segRects[i] = SegRect(i);
-        }
-
-        /// <summary>一键加速：静默跑完，全程不弹窗；面板留在原地显示「加速中…」，跑完自己收。</summary>
-        private async System.Threading.Tasks.Task SilentOptimizeAsync()
-        {
-            if (_busy) return;
-            _busy = true;
-            _hover = HitNone;
-            Render();
-
-            var started = Environment.TickCount;
-            try
-            {
-                await _main.SilentOptimizeAsync();
-            }
-            catch
-            {
-                // 静默：失败也不弹
-            }
-            finally
-            {
-                // 清理本身往往几十毫秒就完了，留个最短展示时间，别让"加速中…"一闪而过像没反应
-                var left = 380 - unchecked(Environment.TickCount - started);
-                if (left > 0) await System.Threading.Tasks.Task.Delay(left);
-
-                _busy = false;
-
-                // 跑完不改面板状态：显示两秒「✓ 加速完成」，面板原地留着，想接着点别的不用重新打开
-                _boostDoneAt = Environment.TickCount;
-                if (Alive) Render();
-            }
         }
     }
 }

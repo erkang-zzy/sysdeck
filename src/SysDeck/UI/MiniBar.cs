@@ -26,6 +26,10 @@ namespace SysDeck.UI
         private const float PadRight = 6f;
         private const float PinWidth = 20f;
         private const float ButtonGap = 4f;
+
+        // 右侧竖火箭（一键加速）：紧挨着图钉左边，点一下静默加速
+        private const float RocketWidth = 20f;
+        private const float RocketGap = 2f;
         private const float SeparatorWidth = 11f;   // 段间竖线的占位：从 15 收窄，给温度腾地方
         private const float ExtraGap = 2f;          // 负载和温度之间的空隙（贴着一点，别把段撑宽）
 
@@ -91,15 +95,23 @@ namespace SysDeck.UI
         private bool _collapsed;        // 是否收成了那条线
         private bool _detailOpen;       // 详情面板开着：长条保持展开，别跟着收起
         private bool _hoverPin;
+        private bool _hoverRocket;      // 鼠标停在右侧火箭上
+        private bool _rocketDown;       // 按下落在火箭上，松手还在同一块才算一次点击
         private bool _hoverArrow;       // 鼠标停在展开箭头的浮板上
         private bool _pinDown;          // 按下时落在图钉上，等松手才算一次点击
         private bool _arrowDown;        // 按下时落在箭头浮板上，松手还在同一块才展开详情
 
         private int _pinLastTick;       // 连点去抖
+        private int _rocketLastTick;    // 火箭连点去抖
         private int _expandLastTick;
         private int _leftAt;            // 鼠标离开的时刻（0 = 还在里面）
         private bool _inside;           // 鼠标这一会儿是不是停在长条上（决定展开时压不压在最前面）
         private int _revealUntil;       // 这段时间内不收起
+
+        // 一键加速：火箭在跑的那几百毫秒里转起来，跑完亮一枚绿勾再收回常态
+        private readonly Timer _rocketTimer;
+        private bool _rocketBusy;
+        private int _rocketDoneAt;
 
         // 收起/展开动画：逐帧改尺寸，同时交叉淡化「长条」和「细线」，不硬切
         private bool _animating;
@@ -145,6 +157,20 @@ namespace SysDeck.UI
             SetStyle(ControlStyles.StandardDoubleClick, false);
 
             ClientSize = new Size((int)Math.Round(160 * DpiScale), (int)Math.Round(HeightLogical * DpiScale));
+
+            // 火箭加速时的转动：只在那几百毫秒里开，跑完多亮一会儿绿勾再停
+            _rocketTimer = new Timer { Interval = 30 };
+            _rocketTimer.Tick += (_, _) =>
+            {
+                if (!_rocketBusy && _rocketDoneAt != 0
+                    && unchecked(Environment.TickCount - _rocketDoneAt) > 900)
+                {
+                    _rocketDoneAt = 0;
+                    _rocketTimer.Stop();
+                }
+
+                Render();
+            };
 
             // 气泡自己画：深色底 + 浅色字，和长条一个调子
             _tip.Popup += (_, e) =>
@@ -409,7 +435,7 @@ namespace SysDeck.UI
         {
             var g = MeasureGraphics;
 
-            var width = PadLeft + PadRight + PinWidth;
+            var width = PadLeft + PadRight + PinWidth + RocketGap + RocketWidth;
             for (var i = 0; i < _items.Length; i++)
             {
                 if (i > 0) width += SeparatorWidth;
@@ -792,7 +818,7 @@ namespace SysDeck.UI
             }
 
             // 文字区宽度固定：各段按模板宽度的比例把余量摊开，别让空档全堆在最右边
-            var areaRight = PinRect(w, h).Left - ButtonGap;
+            var areaRight = RocketRect(w, h).Left - ButtonGap;
             var available = Math.Max(0f, areaRight - PadLeft);
 
             var widths = new float[_items.Length];
@@ -857,6 +883,7 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
                 x += slot;
             }
 
+            DrawRocketButton(g, w, h, k, textA);
             DrawPinButton(g, w, h, k, textA);
 
             // 底边正中的小三角：告诉用户"点这里/往下拉能展开"，整条仍然都能点
@@ -959,6 +986,178 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
         private RectangleF PinRect(float w, float h) =>
             new(w - PadRight - PinWidth, 2f, PinWidth, h - 4f);
 
+        /// <summary>右侧竖火箭（一键加速），紧挨着图钉左边。</summary>
+        private RectangleF RocketRect(float w, float h) =>
+            new(w - PadRight - PinWidth - RocketGap - RocketWidth, 2f, RocketWidth, h - 4f);
+
+        /// <summary>
+        /// 竖火箭 = 一键加速。常态暖白细描边；悬停亮一块底；跑的时候转橙并轻轻摆；
+        /// 跑完亮一枚绿勾（900ms）再回常态。点一下就是静默加速，全程不弹窗。
+        /// </summary>
+        private void DrawRocketButton(Graphics g, float w, float h, float k, int textA)
+        {
+            var rect = RocketRect(w, h);
+
+            if (_hoverRocket && !_rocketBusy)
+            {
+                using var path = RoundedPath(rect, 5f);
+                using var fill = new SolidBrush(Color.FromArgb((int)Math.Round(52 * k), 255, 255, 255));
+                g.FillPath(fill, path);
+            }
+
+            var cx = rect.X + rect.Width / 2f;
+            var cy = rect.Y + rect.Height / 2f;
+
+            var done = !_rocketBusy && _rocketDoneAt != 0;
+            var color = _rocketBusy
+                ? Color.FromArgb(textA, 255, 205, 110)
+                : done
+                    ? Color.FromArgb(textA, 150, 232, 176)
+                    : Color.FromArgb((int)Math.Round(textA * (_hoverRocket ? 0.95f : 0.78f)), 226, 235, 246);
+
+            if (done)
+            {
+                // 绿勾：两笔直线，干净利落
+                using var pen = new Pen(color, 1.9f)
+                {
+                    StartCap = LineCap.Round,
+                    EndCap = LineCap.Round,
+                    LineJoin = LineJoin.Round
+                };
+                g.DrawLines(pen, new[]
+                {
+                    new PointF(cx - 4.2f, cy + 0.2f),
+                    new PointF(cx - 1.2f, cy + 3.2f),
+                    new PointF(cx + 4.6f, cy - 3.4f)
+                });
+                return;
+            }
+
+            // 跑的时候绕中心来回摆一点：26px 高的小图标做整圈转会糊成一团
+            var angle = _rocketBusy ? (float)Math.Sin(Environment.TickCount / 90.0) * 9f : 0f;
+
+            var state = g.Save();
+            if (angle != 0f)
+            {
+                using var m = new Matrix();
+                m.RotateAt(angle, new PointF(cx, cy));
+                g.MultiplyTransform(m);
+            }
+
+            DrawRocketShape(g, cx, cy, color);
+            g.Restore(state);
+        }
+
+        /// <summary>
+        /// 竖火箭的实心剪影：15px 见方的线框图标在这个尺寸下笔画会糊成一团，
+        /// 所以这里单独画一枚小的——尖头、尾翼、火焰、舷窗，一眼就是个火箭。
+        /// </summary>
+        private static void DrawRocketShape(Graphics g, float cx, float cy, Color color)
+        {
+            const float half = 3.4f;
+            var noseY = cy - 8.2f;
+            var tailY = cy + 4.6f;
+
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            using var fill = new SolidBrush(color);
+
+            using (var body = new GraphicsPath())
+            {
+                body.AddBezier(new PointF(cx, noseY),
+                    new PointF(cx + half, noseY + 3.4f),
+                    new PointF(cx + half, tailY - 3.2f),
+                    new PointF(cx + half, tailY));
+                body.AddLine(new PointF(cx + half, tailY), new PointF(cx - half, tailY));
+                body.AddBezier(new PointF(cx - half, tailY),
+                    new PointF(cx - half, tailY - 3.2f),
+                    new PointF(cx - half, noseY + 3.4f),
+                    new PointF(cx, noseY));
+                body.CloseFigure();
+                g.FillPath(fill, body);
+            }
+
+            // 两侧尾翼
+            using (var fins = new GraphicsPath())
+            {
+                fins.AddPolygon(new[]
+                {
+                    new PointF(cx - half, cy + 1.4f),
+                    new PointF(cx - 6.6f, cy + 6.2f),
+                    new PointF(cx - half, cy + 4.6f)
+                });
+                fins.AddPolygon(new[]
+                {
+                    new PointF(cx + half, cy + 1.4f),
+                    new PointF(cx + 6.6f, cy + 6.2f),
+                    new PointF(cx + half, cy + 4.6f)
+                });
+                g.FillPath(fill, fins);
+            }
+
+            // 火焰：比箭体淡一点，别跟尾翼糊成一块
+            using (var flame = new SolidBrush(Color.FromArgb((int)Math.Round(color.A * 0.75f), color)))
+            using (var path = new GraphicsPath())
+            {
+                path.AddPolygon(new[]
+                {
+                    new PointF(cx - 1.9f, cy + 5.2f),
+                    new PointF(cx, cy + 9.6f),
+                    new PointF(cx + 1.9f, cy + 5.2f)
+                });
+                g.FillPath(flame, path);
+            }
+
+            // 舷窗：挖一个深色小圆，火箭才不像一根铅笔
+            using var window = new SolidBrush(Color.FromArgb(215, 16, 22, 32));
+            g.FillEllipse(window, cx - 1.75f, cy - 3.6f, 3.5f, 3.5f);
+        }
+
+        /// <summary>点火箭：静默加速，不弹窗；跑的那几百毫秒里图标摆起来，跑完亮绿勾。</summary>
+        private async void RunRocketBoost()
+        {
+            if (_rocketBusy) return;
+
+            _rocketBusy = true;
+            _rocketDoneAt = 0;
+            _rocketTimer.Start();
+            Render();
+
+            var started = Environment.TickCount;
+            try
+            {
+                await _main.SilentOptimizeAsync();
+            }
+            catch
+            {
+                // 静默：失败也不弹
+            }
+
+            // 清理往往几十毫秒就完了，留个最短展示时间，别让"加速中"一闪而过像没反应
+            var left = 420 - unchecked(Environment.TickCount - started);
+            if (left > 0) await System.Threading.Tasks.Task.Delay(left);
+
+            _rocketBusy = false;
+            _rocketDoneAt = Environment.TickCount;
+            if (Alive) Render();
+        }
+
+        /// <summary>火箭的悬停气泡。</summary>
+        private void ShowRocketTip()
+        {
+            var s = DpiScale <= 0 ? 1f : DpiScale;
+            var w = ClientSize.Width / s;
+            var h = ClientSize.Height / s;
+            var rect = RocketRect(w, h);
+
+            _tipText = "一键加速";
+            var x = (int)Math.Round((rect.X + rect.Width / 2f) * s) - (int)Math.Round(28 * s);
+
+            // 长条贴着屏幕顶边时气泡放下面，别顶到屏幕外看不见
+            var y = ClientSize.Height + 4;
+            _tip.Show("一键加速", this, new Point(Math.Max(0, x), y), 2500);
+        }
+
         /// <summary>图钉：实心浅蓝=常驻置顶，斜着的灰白描边=不置顶（鼠标移开就收线）。</summary>
         private void DrawPinButton(Graphics g, float w, float h, float k, int textA)
         {
@@ -1040,6 +1239,12 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
                 var h = ClientSize.Height / s;
                 var logical = new PointF(e.X / s, e.Y / s);
 
+                if (RocketRect(w, h).Contains(logical))
+                {
+                    _rocketDown = true;      // 火箭等松手才算一次点击
+                    return;
+                }
+
                 if (PinRect(w, h).Contains(logical))
                 {
                     _pinDown = true;         // 图钉等松手才切换，按下就切会被连点翻来翻去
@@ -1098,6 +1303,17 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
             var point = new PointF(e.X / s, e.Y / s);
 
             var pin = !_collapsed && PinRect(w, h).Contains(point);
+
+            var rocket = !_collapsed && RocketRect(w, h).Contains(point);
+            if (rocket != _hoverRocket)
+            {
+                var wasRocket = _hoverRocket;
+                _hoverRocket = rocket;
+                Render();
+
+                if (rocket && !wasRocket) ShowRocketTip();
+                else if (!rocket && wasRocket) _tip.Hide(this);
+            }
 
             var arrow = !_collapsed && ArrowRect(w, h).Contains(point);
             if (arrow != _hoverArrow)
@@ -1188,6 +1404,22 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
+            if (_rocketDown)
+            {
+                _rocketDown = false;
+
+                var s = DpiScale <= 0 ? 1f : DpiScale;
+                var logical = new PointF(e.X / s, e.Y / s);
+
+                // 按下和松开都在火箭上才算一次；连点只放行第一次
+                if (RocketRect(ClientSize.Width / s, ClientSize.Height / s).Contains(logical)
+                    && Guarded(ref _rocketLastTick))
+                    RunRocketBoost();
+
+                base.OnMouseUp(e);
+                return;
+            }
+
             if (_pinDown)
             {
                 _pinDown = false;
@@ -1263,6 +1495,12 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
                 Render();
             }
 
+            if (_hoverRocket)
+            {
+                _hoverRocket = false;
+                Render();
+            }
+
             base.OnMouseLeave(e);
         }
 
@@ -1272,6 +1510,8 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
             {
                 _hoverWatch.Stop();
                 _hoverWatch.Dispose();
+                _rocketTimer.Stop();
+                _rocketTimer.Dispose();
                 EndHiRes();
                 _tip.Dispose();
                 _fTip.Dispose();
