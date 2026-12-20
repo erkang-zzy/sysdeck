@@ -41,7 +41,7 @@ src/SysDeck/UI/     MainForm（主窗）、IslandPanel（岛面板）、MiniBar�
                     BallForm、DetailForm、MemoryForm、CacheForm、Glass/GlassDialog、
                     Theme（三套）、Glyph、ThemedMenu、NoticeForm、ConfirmForm
 docs/               研究报告、决策记录、M0 验证、M1–M7 自写版记录、M8 换芯记录
-tools/              M0 探针、内存测量/曲线脚本、界面快照（tools/M0/out/m8）
+tools/              M0 探针、内存测量/曲线脚本、界面快照（tools/M0/out/m22）
 ```
 
 ## 已知限制
