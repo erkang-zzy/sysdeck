@@ -35,6 +35,14 @@ namespace SysDeck.Core
 
         public static bool ForegroundIsFullscreen()
         {
+            return TryGetForegroundFullscreenBounds(out _);
+        }
+
+        /// <summary>前台窗口是否全屏，是则给出所在显示器的物理矩形（自研 OSD 用它定位）。</summary>
+        public static bool TryGetForegroundFullscreenBounds(out System.Drawing.Rectangle bounds)
+        {
+            bounds = System.Drawing.Rectangle.Empty;
+
             var hwnd = GetForegroundWindow();
             if (hwnd == IntPtr.Zero) return false;
 
@@ -52,7 +60,10 @@ namespace SysDeck.Core
             if (!GetMonitorInfo(monitor, ref info)) return false;
 
             var m = info.Monitor;
-            return wr.Left <= m.Left && wr.Top <= m.Top && wr.Right >= m.Right && wr.Bottom >= m.Bottom;
+            if (!(wr.Left <= m.Left && wr.Top <= m.Top && wr.Right >= m.Right && wr.Bottom >= m.Bottom)) return false;
+
+            bounds = new System.Drawing.Rectangle(m.Left, m.Top, m.Right - m.Left, m.Bottom - m.Top);
+            return true;
         }
     }
 }

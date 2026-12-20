@@ -19,7 +19,10 @@ namespace SysDeck.Core
         public int WidgetX = -1;
         public int WidgetY = -1;
         public bool WidgetTopMost = true;
-        public bool RtssOsd = true;
+        /// <summary>RTSS 兼容写入（需要本机装 RTSS；自研 OSD 出来后退成可选项，默认关）。</summary>
+        public bool RtssOsd;
+        /// <summary>自研游戏内 OSD（自己画的覆盖层，不依赖 RTSS）。</summary>
+        public bool OsdOverlay = true;
 
         private static string Dir =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SysDeck");
@@ -29,6 +32,7 @@ namespace SysDeck.Core
         public static AppSettings Load()
         {
             var s = new AppSettings();
+            var hasOverlayKey = false;
             try
             {
                 if (!File.Exists(FilePath)) return s;
@@ -57,7 +61,15 @@ namespace SysDeck.Core
                         case "widget_y": if (int.TryParse(value, out var wy)) s.WidgetY = wy; break;
                         case "widget_top": s.WidgetTopMost = value != "0"; break;
                         case "rtss_osd": s.RtssOsd = value != "0"; break;
+                        case "osd_overlay": s.OsdOverlay = value != "0"; hasOverlayKey = true; break;
                     }
+                }
+
+                // 老配置里只有 rtss_osd：说明是自研 OSD 之前存的，统一改走自绘，RTSS 退成可选
+                if (!hasOverlayKey)
+                {
+                    s.OsdOverlay = true;
+                    s.RtssOsd = false;
                 }
             }
             catch
@@ -85,6 +97,7 @@ namespace SysDeck.Core
                 sb.AppendLine("widget_y=" + WidgetY.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("widget_top=" + (WidgetTopMost ? "1" : "0"));
                 sb.AppendLine("rtss_osd=" + (RtssOsd ? "1" : "0"));
+                sb.AppendLine("osd_overlay=" + (OsdOverlay ? "1" : "0"));
                 File.WriteAllText(FilePath, sb.ToString(), Encoding.UTF8);
             }
             catch

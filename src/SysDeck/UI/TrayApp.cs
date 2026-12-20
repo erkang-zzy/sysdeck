@@ -34,8 +34,19 @@ namespace SysDeck.UI
             var widgetItem = new ToolStripMenuItem("桌面悬浮窗") { CheckOnClick = true, Checked = settings.DesktopWidget };
             widgetItem.CheckedChanged += (s, e) => SetWidget(widgetItem.Checked, widgetItem, strip);
 
-            var osdItem = new ToolStripMenuItem("游戏内 OSD") { CheckOnClick = true, Checked = settings.RtssOsd };
-            osdItem.CheckedChanged += (s, e) => strip.SetOsd(osdItem.Checked);
+            var osdItem = new ToolStripMenuItem("游戏内 OSD（SysDeck 自绘）")
+            {
+                CheckOnClick = true,
+                Checked = settings.OsdOverlay
+            };
+            osdItem.CheckedChanged += (s, e) => strip.SetOverlayOsd(osdItem.Checked);
+
+            var rtssItem = new ToolStripMenuItem("游戏内 OSD · 兼容写入 RTSS")
+            {
+                CheckOnClick = true,
+                Checked = settings.RtssOsd
+            };
+            rtssItem.CheckedChanged += (s, e) => strip.SetOsd(rtssItem.Checked);
 
             var clean = new ToolStripMenuItem("一键清理");
             clean.Click += (s, e) => strip.RunClean(false);
@@ -51,6 +62,7 @@ namespace SysDeck.UI
             menu.Items.Add(toggle);
             menu.Items.Add(widgetItem);
             menu.Items.Add(osdItem);
+            menu.Items.Add(rtssItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(clean);
             menu.Items.Add(startupItem);

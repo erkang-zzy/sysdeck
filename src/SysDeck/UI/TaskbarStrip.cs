@@ -20,6 +20,7 @@ namespace SysDeck.UI
         private readonly Cleaner _cleaner = new Cleaner();
         private readonly MemoryStats _stats = new MemoryStats();
         private RtssOsd _osd;
+        private OsdOverlay _overlay;
         private readonly Timer _tick;
 
         private BubbleForm _bubble;
@@ -61,6 +62,13 @@ namespace SysDeck.UI
                 Reposition();
                 _tick.Start();
             };
+
+            // 自研 OSD 是常态，配置里开着就先把窗建好（不显示，等前台全屏才露头）
+            if (settings.OsdOverlay)
+            {
+                _overlay = new OsdOverlay(sampler, true);
+                _overlay.SetActive(true);
+            }
 
             // PDH 首采很慢（本机约 2.5s），放后台预热，避免点开弹层时卡顿。
             Task.Run(() => { try { _stats.Refresh(); } catch { } });
@@ -190,6 +198,25 @@ namespace SysDeck.UI
 
             _osd.Update(text);
         }
+
+        /// <summary>自研 OSD 开关（自己画，不需要任何外部程序）。</summary>
+        public void SetOverlayOsd(bool on)
+        {
+            _settings.OsdOverlay = on;
+            _settings.Save();
+
+            if (on)
+            {
+                if (_overlay == null || _overlay.IsDisposed) _overlay = new OsdOverlay(_sampler, true);
+                _overlay.SetActive(true);
+            }
+            else
+            {
+                _overlay?.SetActive(false);
+            }
+        }
+
+        public bool OverlayOsdActive => _overlay != null && !_overlay.IsDisposed && _overlay.Active;
 
         public void SetOsd(bool on)
         {
@@ -419,6 +446,7 @@ namespace SysDeck.UI
                 _tick?.Dispose();
                 _bubble?.Dispose();
                 _osd?.Dispose();
+                _overlay?.Dispose();
                 _stats?.Dispose();
             }
             base.Dispose(disposing);

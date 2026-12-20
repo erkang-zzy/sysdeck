@@ -112,6 +112,9 @@ namespace SysDeck.UI
         /// <summary>玻璃板不透明度：255 全实、越小越透。</summary>
         protected virtual int PlateAlpha => 230;
 
+        /// <summary>是否要系统亚克力模糊。压在游戏画面上的 OSD 不要，模糊没意义还费一格合成。</summary>
+        protected virtual bool AcrylicEnabled => true;
+
         protected GlassForm()
         {
             FormBorderStyle = FormBorderStyle.None;
@@ -147,13 +150,13 @@ namespace SysDeck.UI
             base.OnHandleCreated(e);
             var noRound = 1;
             DwmSetWindowAttribute(Handle, 33, ref noRound, sizeof(int));
-            ApplyAcrylic();
+            if (AcrylicEnabled) ApplyAcrylic();
         }
 
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            ApplyAcrylic();
+            if (AcrylicEnabled) ApplyAcrylic();
             Render();
         }
 
