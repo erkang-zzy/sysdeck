@@ -1,4 +1,4 @@
-param([string]$exe, [string]$label = "")
+﻿param([string]$exe, [string]$label = "")
 Stop-Process -Name SysDeck -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 Start-Process $exe

@@ -1,4 +1,4 @@
-$exe = 'E:\豆包工作模式保存\SysDeck\src\SysDeck\bin\Prof\SysDeck.exe'
+﻿$exe = 'E:\豆包工作模式保存\SysDeck\src\SysDeck\bin\Release\net48\SysDeck.exe'
 Stop-Process -Name SysDeck -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 Start-Process $exe
