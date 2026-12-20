@@ -142,6 +142,13 @@ namespace SysDeck
                 return;
             }
 
+            if (args.Length > 1 && args[0] == "--statetest")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("statetest", args[1], d => { RunStateTest(d); return 0; }));
+                return;
+            }
+
             if (args.Length > 1 && args[0] == "--balltest")
             {
                 if (!RequireTempDir(args[1])) return;
@@ -1317,6 +1324,89 @@ namespace SysDeck
 
         [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "PostMessageW")]
         private static extern bool PostMsg(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        /// <summary>
+        /// 验证"按场景"那条线：把记事本最大化拿到前台，看巡视线程认出来的到底是不是「窗口最大化时」。
+        /// 用户报的是"最大化时选了关，但最大化豆包并没关"，先确认判定这一层有没有问题。
+        /// </summary>
+        private static void RunStateTest(string dir)
+        {
+            AppInit.Init();
+            MainForm.TestMode = true;
+            var cfg = Core.AppSettings.Load();
+            Core.TaskbarState.Start(cfg);
+
+            var log = new System.Text.StringBuilder();
+            log.AppendLine("初始（桌面）判定=" + Core.TaskbarState.Current());
+
+            var started = Process.Start(new ProcessStartInfo("notepad.exe") { UseShellExecute = true });
+            try
+            {
+                // Win11 的记事本可能是"起一个进程马上转交另一个进程"，所以按进程名反查带窗口的那个
+                var h = IntPtr.Zero;
+                for (var i = 0; i < 40 && h == IntPtr.Zero; i++)
+                {
+                    Thread.Sleep(100);
+                    foreach (var np in Process.GetProcessesByName("notepad"))
+                    {
+                        if (np.MainWindowHandle != IntPtr.Zero) { h = np.MainWindowHandle; break; }
+                    }
+                }
+
+                if (h == IntPtr.Zero)
+                {
+                    log.AppendLine("记事本窗口没起来");
+                }
+                else
+                {
+                    ShowWindowWin(h, SwMaximize);
+                    SetForegroundWindow(h);
+                    Thread.Sleep(1200);
+
+                    var fg = GetFgWin();
+                    log.AppendLine($"记事本句柄={h} 前台={fg} 前台是它={fg == h} IsZoomed(前台)={IsZoomedWin(fg)}");
+                    log.AppendLine("最大化后 判定=" + Core.TaskbarState.Current());
+
+                    var mode1 = Core.TaskbarState.EffectiveMode(cfg, out var st1);
+                    log.AppendLine($"此时档位={mode1} 场景={st1}");
+
+                    // 把「窗口最大化时」设成关，立刻应用一次，看真正下发出去的是什么
+                    var cfg2 = Core.AppSettings.Load();
+                    cfg2.TbOnMax = TaskbarGlass.ModeOff;
+                    Core.TaskbarState.ApplyNow(cfg2);
+                    Thread.Sleep(1500);
+
+                    var modeFile = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SysDeck", "tap-mode.txt");
+                    log.AppendLine("设成关后 tap-mode.txt=" +
+                        (File.Exists(modeFile) ? File.ReadAllText(modeFile).Replace("\r\n", "|").Replace("\n", "|") : "缺失"));
+                    var mode2 = Core.TaskbarState.EffectiveMode(cfg2, out var st2);
+                    log.AppendLine($"再判定={Core.TaskbarState.Current()} 档位={mode2} 场景={st2}");
+                }
+            }
+            finally
+            {
+                try { if (started is { HasExited: false }) started.Kill(); } catch { }
+                foreach (var np in Process.GetProcessesByName("notepad"))
+                {
+                    try { np.Kill(); } catch { }
+                }
+                Core.TaskbarState.Stop();
+            }
+
+            File.WriteAllText(Path.Combine(dir, "state.log"), log.ToString());
+        }
+
+        private const int SwMaximize = 3;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "ShowWindow")]
+        private static extern bool ShowWindowWin(IntPtr hWnd, int cmd);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "IsZoomed")]
+        private static extern bool IsZoomedWin(IntPtr hWnd);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetForegroundWindow")]
+        private static extern IntPtr GetFgWin();
 
         private static string SettingsProbe()
         {

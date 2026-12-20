@@ -33,6 +33,9 @@ namespace SysDeck.Core
         /// <summary>巡视线程算出的当前场景（TbState 的整型值），-1 = 还没算过。</summary>
         private static volatile int _cached = -1;
 
+        /// <summary>上一次判定用的前台窗口（类名 / 进程 / 是否最大化），只在场景变化时进日志，排查"以为是最大化其实不是"用。</summary>
+        private static volatile string _lastFg = "—";
+
         internal static string NameOf(TbState state) => state switch
         {
             TbState.Desktop => "在桌面时",
@@ -105,7 +108,8 @@ namespace SysDeck.Core
                 TaskbarGlass.Apply(TaskbarGlass.ModeOff, cfg.TaskbarLine);
                 return;
             }
-            var mode = EffectiveMode(cfg, out _);
+            var mode = EffectiveMode(cfg, out var state);
+            Diag.Write($"ApplyNow 场景={state} 档位={TaskbarGlass.NameOf(mode)}({mode}) 细线={cfg.TaskbarLine}");
             TaskbarGlass.Apply(mode, cfg.TaskbarLine);
         }
 
@@ -123,7 +127,11 @@ namespace SysDeck.Core
                         // 巡视线程负责真算（枚举窗口、开进程句柄这些慢活都在这里），
                         // 界面和菜单只读缓存，别让 UI 线程跟着卡
                         var state = Detect();
+                        var prev = _cached;
                         _cached = (int)state;
+                        if (prev != (int)state)
+                            Diag.Write("场景 " + (prev < 0 ? "?" : ((TbState)prev).ToString()) +
+                                       " -> " + state + "｜前台 " + _lastFg);
                         var mode = !cfg.TaskbarEnabled
                             ? TaskbarGlass.ModeOff
                             : (OverrideOf(cfg, state) >= 0 ? OverrideOf(cfg, state) : cfg.TaskbarGlassMode);
@@ -132,6 +140,8 @@ namespace SysDeck.Core
                         {
                             lastMode = mode;
                             lastLine = line;
+                            Diag.Write("下发档位 " + TaskbarGlass.NameOf(mode) + "(" + mode + ") 细线=" + (line ? 1 : 0) +
+                                       " 场景=" + state);
                             TaskbarGlass.Apply(mode, line);
                         }
                     }
@@ -177,6 +187,8 @@ namespace SysDeck.Core
             var hwnd = ForegroundForState();
             var cls = ClassOf(hwnd);
             var proc = ProcOf(hwnd);
+            _lastFg = hwnd.ToString("X") + " " + (cls.Length == 0 ? "?" : cls) + " / " +
+                      (proc.Length == 0 ? "?" : proc) + (IsZoomed(hwnd) ? " [最大化]" : string.Empty);
 
             if (IsShell("StartMenuExperienceHost.exe", proc) ||
                 (IsShell("ShellExperienceHost.exe", proc) && cls == "Windows.UI.Core.CoreWindow"))
@@ -195,39 +207,87 @@ namespace SysDeck.Core
         }
 
         /// <summary>
-        /// 前台窗口如果是我们自己的窗口（小长条经常抢到前台），就按 Z 序往下找一个真正的应用窗口，
-        /// 不然「在桌面时」永远判定不出来。
+        /// 真正用来判场景的前台窗口。
+        /// 有两种情况不能直接用 GetForegroundWindow 的返回值：
+        ///   1. 它就是我们自己的窗口（小长条/菜单，经常抢到前台）；
+        ///   2. 它是那种"贴片"窗口——360 的悬浮球（类名 ATL:xxxx / 360tray.exe）、
+        ///      各种 WS_EX_TOOLWINDOW 工具窗、0×0 的幽灵窗、收进托盘的窗。
+        ///      这类窗口抢到前台时，如果照它判，场景会永远停在「有窗口时」，
+        ///      用户把豆包最大化、选了"窗口最大化时＝关"看着没反应，就是这个原因。
+        /// 碰到这两种就顺着 Z 序往下找第一个真正的应用窗口。
         /// </summary>
         private static IntPtr ForegroundForState()
         {
             var hwnd = GetForegroundWindow();
-            if (hwnd == IntPtr.Zero) return IntPtr.Zero;
+            if (hwnd != IntPtr.Zero)
+            {
+                GetWindowThreadProcessId(hwnd, out var pid);
+                // 前台是真窗口就直接用它（用户正在用的就是它）
+                if (!IsDesktop(hwnd) && IsRealAppWindow(hwnd, pid)) return hwnd;
+            }
 
-            GetWindowThreadProcessId(hwnd, out var pid);
-            if (pid != OwnPid) return hwnd;
+            return TopRealWindow();
+        }
 
-            var found = IntPtr.Zero;
+        /// <summary>桌面（Progman / WorkerW）：它永远贴在最底下，不能当成"用户在看窗口"。</summary>
+        private static bool IsDesktop(IntPtr h)
+        {
+            var cls = ClassOf(h);
+            return cls == "Progman" || cls == "WorkerW";
+        }
+
+        /// <summary>
+        /// 按 Z 序从上往下找第一个真正的应用窗口。
+        /// 豆包这类 WS_EX_NOACTIVATE 的窗口永远拿不到"前台"，桌面（Progman）会一直挂在 GetForegroundWindow 上；
+        /// 只看前台的话，"把豆包最大化"就会被判成"在桌面时"，按场景设的档位自然不生效。
+        /// 一个真窗口都没有（都在最小化）时才退回桌面。
+        /// </summary>
+        private static IntPtr TopRealWindow()
+        {
+            var app = IntPtr.Zero;
+            var desk = IntPtr.Zero;
             EnumWindows((h, _) =>
             {
-                if (!IsWindowVisible(h)) return true;
-                GetWindowThreadProcessId(h, out var childPid);
-                if (childPid == OwnPid) return true;
-                if ((GetWindowLongW(h, -20 /* GWL_EXSTYLE */) & 0x80 /* WS_EX_TOOLWINDOW */) != 0) return true;
+                if (IsDesktop(h))
+                {
+                    if (desk == IntPtr.Zero) desk = h;
+                    return true;
+                }
 
-                var cls = ClassOf(h);
-                if (cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" ||
-                    cls == "Windows.UI.Core.CoreWindow" && !IsShellWindow(h) ||
-                    cls == "ForegroundStaging") return true;
+                GetWindowThreadProcessId(h, out var pid);
+                if (!IsRealAppWindow(h, pid)) return true;
 
-                GetWindowRect(h, out var rect);
-                if (rect.Right - rect.Left < 2 || rect.Bottom - rect.Top < 2) return true;
-                if (rect.Bottom < 0) return true;   // 收进托盘的小窗
-
-                found = h;
-                return false;
+                app = h;
+                return false;   // 找到最上面那个真窗口就够了
             }, IntPtr.Zero);
 
-            return found;
+            return app != IntPtr.Zero ? app : desk;
+        }
+
+        /// <summary>能代表"用户正在用的那个应用"的窗口：可见、有尺寸、不是贴片/工具窗/任务栏。</summary>
+        private static bool IsRealAppWindow(IntPtr h, int pid)
+        {
+            if (pid == OwnPid) return false;
+            if (!IsWindowVisible(h)) return false;
+
+            var cls = ClassOf(h);
+
+            // 开始菜单 / 搜索 / 任务视图 / 桌面：这几个场景要留着，交给 Detect 去认
+            if (cls == "Progman" || cls == "WorkerW") return true;
+            if (cls == "Windows.UI.Core.CoreWindow") return IsShellWindow(h);
+            if (IsShellWindow(h)) return true;
+            if (cls == "XamlExplorerHostIslandWindow" || cls == "MultitaskingViewFrame") return true;
+
+            // 360 系悬浮球 / 桌面助手：ATL:xxxxxxxx 这种类名，永远是压在最上面的贴片
+            if (cls.StartsWith("ATL:", StringComparison.Ordinal)) return false;
+            if ((GetWindowLongW(h, -20 /* GWL_EXSTYLE */) & 0x80 /* WS_EX_TOOLWINDOW */) != 0) return false;
+            if (cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" || cls == "ForegroundStaging") return false;
+
+            GetWindowRect(h, out var rect);
+            if (rect.Right - rect.Left < 2 || rect.Bottom - rect.Top < 2) return false;
+            if (rect.Bottom < 0) return false;   // 收进托盘的小窗
+
+            return true;
         }
 
         /// <summary>开始菜单 / 搜索这类壳窗口要留着，别在枚举时被当成无关窗口跳过。</summary>

@@ -600,6 +600,15 @@ private:
             hr = shape->put_Fill(nullptr);
             Log(L"[BackgroundStroke] 细线隐藏 hr=0x%08X", hr);
         }
+        else if (lstrcmpW(g_mode, L"red") == 0)
+        {
+            // 诊断专用（只能通过手写档位文件触发）：实心红。
+            // 用来确认"这条矩形到底是不是屏幕上真正在画的那一层"。
+            IBrush* brush = MakeAcrylicBrush(1.0, 255, 255, 0, 0);
+            hr = shape->put_Fill(brush);
+            Log(L"[%s] 诊断档 red -> put_Fill hr=0x%08X", tag, hr);
+            if (brush) brush->Release();
+        }
         else if (lstrcmpW(g_mode, L"acrylic") == 0)
         {
             IBrush* brush = MakeAcrylicBrush(0.30, 255, 243, 244, 246);

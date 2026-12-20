@@ -1639,7 +1639,7 @@ namespace SysDeck.UI{
 
         internal void SetTaskbarStateMode(TbState state, int mode)
         {
-            Core.Diag.Write($"SetTaskbarStateMode({state},{mode}) 进入 TestMode={TestMode}");
+            Core.Diag.Write($"SetTaskbarStateMode({state},{mode}) 进入 TestMode={TestMode} 当前场景={TaskbarState.Current()}");
             var sw = System.Diagnostics.Stopwatch.StartNew();
             TaskbarState.SetOverride(_settings, state, mode);
             _settings.Save();
