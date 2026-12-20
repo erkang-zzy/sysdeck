@@ -210,6 +210,16 @@ namespace SysDeck.UI{
                 }
                 ;
                  ThreadPool.QueueUserWorkItem(warm);
+                 // 任务栏外观（透明 / 模糊 / 亚克力）在上次退出时是什么样，起来就恢复成什么样
+                 if (!TestMode && _settings.TaskbarGlassMode > 0)
+                 {
+                     var mode = _settings.TaskbarGlassMode;
+                     BeginInvoke(new Action(() =>
+                     {
+                         try { TaskbarGlass.Apply(mode); } catch { /* 注入失败只影响观感 */ }
+                     }));
+                 }
+
                  // 主窗这会儿还在屏幕外，等它真正 Show 出来再切成小长条，                
                 // 顺序反过来会被 Form.Show 重新点亮主页面                
                 if (_startInMini) {
@@ -242,6 +252,8 @@ namespace SysDeck.UI{
                  _boostTimer?.Stop();
                  _boostTimer?.Dispose();
                  PersistPosition();
+                 // 退出就把任务栏还给系统：档位文件写回 off，DLL 那边会还原原生刷子
+                 try { TaskbarGlass.Shutdown(); } catch { /* 退出路径不能抛 */ }
                  ClosePopup();
                  CloseIsland();
                  CloseMini();
@@ -1434,6 +1446,15 @@ namespace SysDeck.UI{
             Render();
             _island?.Repaint();
             _mini?.Repaint();
+        }
+
+        /// <summary>任务栏外观：写盘并立刻交给注入模块（0 关 / 1 全透明 / 2 模糊 / 3 亚克力）。</summary>
+        internal void SetTaskbarGlass(int mode)
+        {
+            if (mode < 0 || mode > 3) mode = 0;
+            _settings.TaskbarGlassMode = mode;
+            _settings.Save();
+            TaskbarGlass.Apply(mode);
         }
         // ---------- 自更新 ----------        
         private bool _updateBusy;

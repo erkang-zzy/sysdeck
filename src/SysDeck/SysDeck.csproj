@@ -24,6 +24,17 @@
     <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
   </PropertyGroup>
 
+  <!-- 任务栏透明用的注入 DLL（src\SysDeckTap）：先编出来，再嵌进 exe，运行期解到 %LOCALAPPDATA%\SysDeck\tap -->
+  <Target Name="BuildTapDll" BeforeTargets="BeforeBuild">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\SysDeckTap\build.ps1&quot;"
+          Condition="!Exists('$(MSBuildProjectDirectory)\..\SysDeckTap\bin\SysDeckTap.dll') Or $([System.IO.File]::GetLastWriteTime('$(MSBuildProjectDirectory)\..\SysDeckTap\SysDeckTap.cpp').Ticks) &gt; $([System.IO.File]::GetLastWriteTime('$(MSBuildProjectDirectory)\..\SysDeckTap\bin\SysDeckTap.dll').Ticks)" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(MSBuildProjectDirectory)\..\SysDeckTap\bin\SysDeckTap.dll">
+        <LogicalName>SysDeck.SysDeckTap.dll</LogicalName>
+      </EmbeddedResource>
+    </ItemGroup>
+  </Target>
+
   <ItemGroup>
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />

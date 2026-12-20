@@ -1,0 +1,218 @@
+using System;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+
+namespace SysDeck.Core
+{
+    /// <summary>
+    /// 任务栏透明/模糊：把自己的 SysDeckTap.dll 注入 explorer 的任务栏线程，
+    /// 通过 XAML Diagnostics 把任务栏背景的 Fill 刷换掉。
+    /// 档位写在 %LOCALAPPDATA%\SysDeck\tap-mode.txt，DLL 那边每 700ms 读一次，变了就实时应用。
+    /// 0=关（还原原生刷）1=全透明 2=模糊 3=亚克力
+    /// </summary>
+    public static class TaskbarGlass
+    {
+        public const int ModeOff = 0;
+        public const int ModeClear = 1;
+        public const int ModeBlur = 2;
+        public const int ModeAcrylic = 3;
+
+        private static readonly string Dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SysDeck", "tap");
+
+        private static readonly string ModeFile = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SysDeck", "tap-mode.txt");
+
+        private static string? _dllPath;
+        private static int _injectedIntoPid;
+        private static int _wantMode = ModeOff;
+        private static Thread? _watch;
+        private static volatile bool _watching;
+
+        public static string NameOf(int mode) => mode switch
+        {
+            ModeClear => "全透明",
+            ModeBlur => "模糊",
+            ModeAcrylic => "亚克力",
+            _ => "关"
+        };
+
+        private static string TokenOf(int mode) => mode switch
+        {
+            ModeClear => "clear",
+            ModeBlur => "blur",
+            ModeAcrylic => "acrylic",
+            _ => "off"
+        };
+
+        /// <summary>从 exe 里取内置的 DLL，按内容哈希落盘（换新版就是新文件名，不会撞已被加载的旧文件）。</summary>
+        private static string? EnsureDll()
+        {
+            if (_dllPath != null) return _dllPath;
+            try
+            {
+                using var stream = Assembly.GetExecutingAssembly()
+                    .GetManifestResourceStream("SysDeck.SysDeckTap.dll");
+                if (stream == null) return null;
+
+                using var ms = new MemoryStream();
+                stream.CopyTo(ms);
+                var bytes = ms.ToArray();
+
+                string hash;
+                using (var sha = SHA256.Create())
+                    hash = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").Substring(0, 8).ToLowerInvariant();
+
+                Directory.CreateDirectory(Dir);
+                var path = Path.Combine(Dir, "SysDeckTap-" + hash + ".dll");
+                if (!File.Exists(path)) File.WriteAllBytes(path, bytes);
+
+                _dllPath = path;
+                return path;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>切档：先写档位文件（已注入的话 DLL 会自己实时应用），需要时再注入。</summary>
+        public static void Apply(int mode)
+        {
+            _wantMode = mode;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(ModeFile)!);
+                File.WriteAllText(ModeFile, TokenOf(mode), new UTF8Encoding(false));
+            }
+            catch
+            {
+                // 写不了就只在本次进程里生效，不影响主流程
+            }
+
+            if (mode == ModeOff) return;
+            EnsureInjected();
+            StartWatch();
+        }
+
+        public static void Shutdown()
+        {
+            _watching = false;
+            try
+            {
+                if (File.Exists(ModeFile)) File.WriteAllText(ModeFile, "off", new UTF8Encoding(false));
+            }
+            catch
+            {
+                // 退出时写不动就算了，下次启动会重新写
+            }
+        }
+
+        private static void StartWatch()
+        {
+            if (_watching) return;
+            _watching = true;
+            _watch = new Thread(() =>
+            {
+                while (_watching)
+                {
+                    Thread.Sleep(2500);
+                    try
+                    {
+                        if (_wantMode == ModeOff) continue;
+                        // explorer 重启过：新进程里没有我们的 DLL，要重新注入
+                        if (CurrentTaskbarPid() != _injectedIntoPid) EnsureInjected();
+                    }
+                    catch
+                    {
+                        // 监视线程不能因为一次异常就退出
+                    }
+                }
+            })
+            { IsBackground = true, Name = "SysDeck.TaskbarGlass" };
+            _watch.Start();
+        }
+
+        private static int CurrentTaskbarPid()
+        {
+            var tray = FindWindowW("Shell_TrayWnd", null);
+            if (tray == IntPtr.Zero) return 0;
+            GetWindowThreadProcessId(tray, out var pid);
+            return pid;
+        }
+
+        /// <summary>把 DLL 塞进任务栏线程：SetWindowsHookEx(WH_CALLWNDPROC) + 一条消息触发加载，随后立刻撤钩子。</summary>
+        private static void EnsureInjected()
+        {
+            var dll = EnsureDll();
+            if (dll == null) return;
+
+            var tray = FindWindowW("Shell_TrayWnd", null);
+            if (tray == IntPtr.Zero) return;
+
+            var tid = GetWindowThreadProcessId(tray, out var pid);
+            if (pid == 0 || tid == 0) return;
+            if (pid == _injectedIntoPid) return;
+
+            var hMod = LoadLibraryW(dll);
+            if (hMod == IntPtr.Zero) return;
+
+            try
+            {
+                var proc = GetProcAddress(hMod, "HookProc");
+                if (proc == IntPtr.Zero) return;
+
+                var hook = SetWindowsHookExW(WhCallWndProc, proc, hMod, (int)tid);
+                if (hook == IntPtr.Zero) return;
+
+                try
+                {
+                    SendMessageTimeoutW(tray, 0, IntPtr.Zero, IntPtr.Zero, SmtoAbortIfHung, 1500, out _);
+                }
+                finally
+                {
+                    UnhookWindowsHookEx(hook);
+                }
+
+                _injectedIntoPid = pid;
+            }
+            finally
+            {
+                // DLL 已经留在 explorer 里，本进程这份可以放掉
+                FreeLibrary(hMod);
+            }
+        }
+
+        private const int WhCallWndProc = 4;
+        private const uint SmtoAbortIfHung = 0x0002;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr FindWindowW(string? cls, string? name);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out int pid);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr LoadLibraryW(string path);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
+        private static extern IntPtr GetProcAddress(IntPtr hModule, string name);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool FreeLibrary(IntPtr hModule);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr SetWindowsHookExW(int idHook, IntPtr lpfn, IntPtr hMod, int threadId);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool UnhookWindowsHookEx(IntPtr hook);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam,
+            uint flags, uint timeout, out IntPtr result);
+    }
+}

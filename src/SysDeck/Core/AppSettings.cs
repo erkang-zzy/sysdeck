@@ -45,6 +45,9 @@ namespace SysDeck.Core
         public int WindowX { get; set; } = -1;
         public int WindowY { get; set; } = -1;
 
+        /// <summary>任务栏外观：0 关 / 1 全透明 / 2 模糊 / 3 亚克力（默认关，用户自己开）。</summary>
+        public int TaskbarGlassMode { get; set; } = 0;
+
         /// <summary>底板透明度：0.4 明显透，1.0 完全实心。</summary>
         public double Opacity { get; set; } = 0.92;
 
@@ -87,6 +90,7 @@ namespace SysDeck.Core
                         case "MiniPinned": if (isBool) settings.MiniPinned = raw == "true"; break;
                         case "MiniPinnedSet": if (isBool) settings.MiniPinnedSet = raw == "true"; break;
                         case "Theme": if (isInt) settings.Theme = int.Parse(raw); break;
+                        case "TaskbarGlassMode": if (isInt) settings.TaskbarGlassMode = int.Parse(raw); break;
                         case "ShowCpu": if (isBool) settings.ShowCpu = raw == "true"; break;
                         case "ShowGpu": if (isBool) settings.ShowGpu = raw == "true"; break;
                         case "ShowRam": if (isBool) settings.ShowRam = raw == "true"; break;
@@ -147,6 +151,7 @@ namespace SysDeck.Core
                 json.Append("  \"MiniPinned\": ").Append(MiniPinned ? "true" : "false").Append(",\n");
                 json.Append("  \"MiniPinnedSet\": ").Append(MiniPinnedSet ? "true" : "false").Append(",\n");
                 json.Append("  \"Theme\": ").Append(Theme).Append(",\n");
+                json.Append("  \"TaskbarGlassMode\": ").Append(TaskbarGlassMode).Append(",\n");
                 json.Append("  \"Opacity\": ").Append(Opacity.ToString("0.####", CultureInfo.InvariantCulture)).Append(",\n");
                 json.Append("  \"ShowCpu\": ").Append(ShowCpu ? "true" : "false").Append(",\n");
                 json.Append("  \"ShowGpu\": ").Append(ShowGpu ? "true" : "false").Append(",\n");

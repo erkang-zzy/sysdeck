@@ -1,0 +1,5 @@
+LIBRARY SysDeckTap
+EXPORTS
+    HookProc
+    DllGetClassObject
+    DllCanUnloadNow

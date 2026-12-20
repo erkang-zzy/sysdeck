@@ -29,14 +29,14 @@ namespace SysDeck.UI
     {
         // ---------- 布局（逻辑像素） ----------
         private const float WidthLogical = 352f;
-        private const float HeightLogical = 470f;
+        private const float HeightLogical = 546f;
         private const float PadX = 16f;
 
         // 右侧竖排栏：透明度竖滑条 + 竖写的说明字。内容区到 ContentRight 为止，别压上去
         private const float RailWidth = 44f;
         private const float ContentRight = WidthLogical - RailWidth;
         private const float RailTop = 94f;
-        private const float RailBottom = 416f;
+        private const float RailBottom = 452f;
 
         private const float TitleTop = 4f;
         private const float ActionTop = 30f;
@@ -71,8 +71,14 @@ namespace SysDeck.UI
         private const float SegTop = 388f;
         private const float SegH = 26f;
 
-        private const float Sep5Y = 422f;
-        private const float InfoTop = 428f;
+        // 任务栏外观：四个档位（关 / 全透明 / 模糊 / 亚克力）
+        private const float Sep4bY = 420f;
+        private const float TbTitleTop = 424f;
+        private const float TbSegTop = 442f;
+        private const float TbSegH = 26f;
+
+        private const float Sep5Y = 476f;
+        private const float InfoTop = 482f;
         private const float InfoH = 22f;
         // ---------- 热区编号 ----------
         private const int HitNone = -1;
@@ -87,6 +93,7 @@ namespace SysDeck.UI
         private const int HitAutoClean = 24;
         private const int HitAutoPctBase = 60;
         private const int HitAutoMinBase = 70;
+        private const int HitTaskbarBase = 80;
 
         private static readonly int[] PctSteps = { 85, 90, 95 };
         private static readonly int[] MinSteps = { 15, 30, 60 };
@@ -109,6 +116,7 @@ namespace SysDeck.UI
         private readonly List<Chip> _chips = new();
         private readonly RectangleF[] _chipRects = new RectangleF[8];
         private readonly RectangleF[] _segRects = new RectangleF[3];
+        private readonly RectangleF[] _tbSegRects = new RectangleF[4];
 
         private readonly Font _fTitle = new("Noto Sans SC Medium", 8.8f, FontStyle.Bold);
         private readonly Font _fSection = new("Noto Sans SC Medium", 8.2f);
@@ -331,6 +339,13 @@ namespace SysDeck.UI
             return new RectangleF(PadX + index * (w + 8f), SegTop, w, SegH);
         }
 
+        private static RectangleF TbSegRect(int index)
+        {
+            const float gap = 6f;
+            var w = (ContentRight - PadX * 2f - gap * 3f) / 4f;
+            return new RectangleF(PadX + index * (w + gap), TbSegTop, w, TbSegH);
+        }
+
         /// <summary>右侧竖滑条：低透明度在下、高在上。</summary>
         private static RectangleF RailTrack => new(WidthLogical - 34f, RailTop, 8f, RailBottom - RailTop);
 
@@ -384,6 +399,12 @@ namespace SysDeck.UI
             // 外观：主题（透明度已经挪到右侧竖栏）
             TextOut(g, "外观", _fSection, pal.TextMuted, new RectangleF(PadX, Sec3Top, 200f, 14f));
             DrawSegments(g, pal);
+
+            DrawDivider(g, Sep4bY, pal);
+
+            // 任务栏：关 / 全透明 / 模糊 / 亚克力
+            TextOut(g, "任务栏", _fSection, pal.TextMuted, new RectangleF(PadX, TbTitleTop, 200f, 14f));
+            DrawTaskbarSegments(g, pal);
 
             DrawDivider(g, Sep5Y, pal);
 
@@ -593,6 +614,22 @@ namespace SysDeck.UI
             }
         }
 
+        /// <summary>任务栏外观：四格分段（关 / 全透明 / 模糊 / 亚克力）。</summary>
+        private void DrawTaskbarSegments(Graphics g, Palette pal)
+        {
+            var current = _main.Settings.TaskbarGlassMode;
+            for (var i = 0; i < 4; i++)
+            {
+                var rect = _tbSegRects[i];
+                var selected = current == i;
+                var lit = _hover == HitTaskbarBase + i;
+
+                DrawEmboss(g, rect, 8f, pal, lit, true, selected ? pal.Accent : (Color?)null);
+                TextOut(g, TaskbarGlass.NameOf(i), _fChip, selected ? pal.AccentText : pal.ChipText,
+                    rect, ContentAlignment.MiddleCenter);
+            }
+        }
+
         /// <summary>右侧竖排栏：透明度滑条（低在下、高在上）+ 竖着写的说明字。</summary>
         private void DrawOpacityRail(Graphics g, Palette pal)
         {
@@ -722,6 +759,8 @@ namespace SysDeck.UI
                 if (SettingCellRect(i).Contains(point)) return SettingHit(i);
             for (var i = 0; i < 3; i++)
                 if (_segRects[i].Contains(point)) return HitThemeBase + i;
+            for (var i = 0; i < 4; i++)
+                if (_tbSegRects[i].Contains(point)) return HitTaskbarBase + i;
 
             // 自动清理：开关 + 阈值/间隔各三块
             if (AutoSwitchRect.Contains(point)) return HitAutoClean;
@@ -874,6 +913,13 @@ namespace SysDeck.UI
                 return;
             }
 
+            if (hit >= HitTaskbarBase && hit < HitTaskbarBase + 4)
+            {
+                _main.SetTaskbarGlass(hit - HitTaskbarBase);
+                Render();
+                return;
+            }
+
             if (hit >= 0 && hit < ActionCount)
             {
                 // 0 清缓存 / 1 内存优化 / 2 退出（退出自带二次确认窗）
@@ -921,6 +967,7 @@ namespace SysDeck.UI
         {
             for (var i = 0; i < _chips.Count; i++) _chipRects[i] = ChipRect(i);
             for (var i = 0; i < 3; i++) _segRects[i] = SegRect(i);
+            for (var i = 0; i < 4; i++) _tbSegRects[i] = TbSegRect(i);
         }
     }
 }
