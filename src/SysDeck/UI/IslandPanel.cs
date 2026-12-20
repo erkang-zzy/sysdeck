@@ -29,14 +29,14 @@ namespace SysDeck.UI
     {
         // ---------- 布局（逻辑像素） ----------
         private const float WidthLogical = 352f;
-        private const float HeightLogical = 514f;
+        private const float HeightLogical = 470f;
         private const float PadX = 16f;
 
         // 右侧竖排栏：透明度竖滑条 + 竖写的说明字。内容区到 ContentRight 为止，别压上去
         private const float RailWidth = 44f;
         private const float ContentRight = WidthLogical - RailWidth;
         private const float RailTop = 94f;
-        private const float RailBottom = 460f;
+        private const float RailBottom = 416f;
 
         private const float TitleTop = 4f;
         private const float ActionTop = 30f;
@@ -66,20 +66,14 @@ namespace SysDeck.UI
         private const float AutoChipH = 24f;
         private const float AutoLabelW = 46f;
 
-        // 游戏内 OSD（RTSS）：标题 + 开关一行，下面一行状态
         private const float Sep4Y = 368f;
-        private const float OsdTitleTop = 372f;
-        private const float OsdStatusTop = 392f;
-
-        private const float Sep5Y = 412f;
-        private const float Sec3Top = 416f;
-        private const float SegTop = 432f;
+        private const float Sec3Top = 372f;
+        private const float SegTop = 388f;
         private const float SegH = 26f;
 
-        private const float Sep6Y = 466f;
-        private const float InfoTop = 472f;
+        private const float Sep5Y = 422f;
+        private const float InfoTop = 428f;
         private const float InfoH = 22f;
-
         // ---------- 热区编号 ----------
         private const int HitNone = -1;
         private const int HitClose = 6;
@@ -91,7 +85,6 @@ namespace SysDeck.UI
         private const int HitSlider = 40;
         private const int HitChipBase = 50;
         private const int HitAutoClean = 24;
-        private const int HitOsdSwitch = 25;
         private const int HitAutoPctBase = 60;
         private const int HitAutoMinBase = 70;
 
@@ -320,9 +313,6 @@ namespace SysDeck.UI
         private static RectangleF AutoSwitchRect =>
             new(ContentRight - PadX - 32f, AutoTitleTop + 3f, 32f, 17f);
 
-        private static RectangleF OsdSwitchRect =>
-            new(ContentRight - PadX - 32f, OsdTitleTop + 3f, 32f, 17f);
-
         private static RectangleF ChipRect(int index)
         {
             const float colW = (ContentRight - PadX * 2f - ChipGapX * 2f) / 3f;
@@ -390,16 +380,11 @@ namespace SysDeck.UI
 
             DrawDivider(g, Sep4Y, pal);
 
-            // 游戏内 OSD：走 RTSS 共享内存，样式/位置由 RTSS 那边定
-            DrawOsd(g, pal);
-
-            DrawDivider(g, Sep5Y, pal);
-
             // 外观：主题（透明度已经挪到右侧竖栏）
             TextOut(g, "外观", _fSection, pal.TextMuted, new RectangleF(PadX, Sec3Top, 200f, 14f));
             DrawSegments(g, pal);
 
-            DrawDivider(g, Sep6Y, pal);
+            DrawDivider(g, Sep5Y, pal);
 
             var mem = data.RamTotalGb > 0.1
                 ? $"物理内存 {data.RamUsedGb:0.0} / {data.RamTotalGb:0.0} GB"
@@ -711,28 +696,6 @@ namespace SysDeck.UI
                     st.AutoCleanIntervalMin == MinSteps[i], _hover == HitAutoMinBase + i, pal);
         }
 
-        /// <summary>游戏内 OSD：开关 + 一行状态（没开 / 没连上 RTSS / 正在写）。</summary>
-        private void DrawOsd(Graphics g, Palette pal)
-        {
-            TextOut(g, "游戏内 OSD（RTSS）", _fSection, pal.TextMuted,
-                new RectangleF(PadX, OsdTitleTop, 170f, 14f));
-
-            var st = _main.Settings;
-            var osd = _main.Osd;
-
-            DrawSmallSwitch(g, OsdSwitchRect, st.OsdEnabled, _hover == HitOsdSwitch, pal);
-
-            var connected = st.OsdEnabled && osd != null && osd.Connected;
-            var status = !st.OsdEnabled
-                ? "打开后由 RTSS 在游戏里画，真独占全屏也能显示"
-                : connected
-                    ? "已连上 RTSS，正在写入（位置字号在 RTSS 里调）"
-                    : "未检测到 RTSS：装好并启动 RTSS 后自动接上";
-
-            TextOut(g, status, _fVersion, connected ? pal.TextMuted : pal.TextFaint,
-                new RectangleF(PadX, OsdStatusTop, ContentRight - PadX * 2f, 12f), ContentAlignment.MiddleLeft);
-        }
-
         /// <summary>单选小块：选中填强调色，和外观那三个主题块同一套画法。</summary>
         private void DrawPick(Graphics g, RectangleF rect, string text, bool selected, bool lit, Palette pal)
         {
@@ -761,7 +724,6 @@ namespace SysDeck.UI
 
             // 自动清理：开关 + 阈值/间隔各三块
             if (AutoSwitchRect.Contains(point)) return HitAutoClean;
-            if (OsdSwitchRect.Contains(point)) return HitOsdSwitch;
             for (var i = 0; i < PctSteps.Length; i++)
                 if (AutoChipRect(AutoPctTop, i).Contains(point)) return HitAutoPctBase + i;
             for (var i = 0; i < MinSteps.Length; i++)
@@ -866,10 +828,6 @@ namespace SysDeck.UI
                     return;
                 case HitToTray:
                     ToggleToTray();
-                    return;
-                case HitOsdSwitch:
-                    _main.SetOsdEnabled(!_main.Settings.OsdEnabled);
-                    Render();
                     return;
                 case HitCheckUpdate:
                     // 收起面板再弹，免得浮在最上面挡提示窗

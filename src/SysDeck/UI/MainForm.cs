@@ -27,7 +27,6 @@ namespace SysDeck.UI{
          private const int DropToBallTolerancePx = 14;
          private readonly AppSettings _settings;
          private readonly NetworkMonitor _network = new();
-        private readonly OsdService _osd;
          private readonly FpsMonitor _fps = new();
          private readonly LatencyMonitor _latency = new();
          private readonly System.Windows.Forms.Timer _timer;
@@ -114,7 +113,6 @@ namespace SysDeck.UI{
          private const uint SwpNoActivate = 0x0010;
          public MainForm(bool startInMini = false) {
              _settings = AppSettings.Load();
-             _osd = new OsdService(BuildOsdLines);
              _game = new GameWatcher();
              _game.Changed += OnGameChanged;
             Theme.Set((ThemeKind)Num.Clamp(_settings.Theme, 0, 2));
@@ -177,8 +175,6 @@ namespace SysDeck.UI{
                  // 从球展开后点到别处能收回去                
                 _timer.Start();
                  _warmTimer.Start();
-                 // OSD 开着就跟着起来；RTSS 不在也没关系，每秒自己试着连
-                if (_settings.OsdEnabled) _osd.SetEnabled(true);
              _game.Start();
                  // 传感器还没好之前先用快速读数撑住画面                
                 Updater.EnsureServer();
@@ -255,7 +251,6 @@ namespace SysDeck.UI{
                  _tray.Dispose();
                  _trayMenu.Dispose();
                  trayIcon?.Dispose();
-                 _osd.Dispose();
              _game.Dispose();
                  _monitor?.Dispose();
                  _fps.Dispose();
@@ -316,65 +311,6 @@ namespace SysDeck.UI{
             if (IsDisposed) return;
             _mini?.SetGameMode(inGame);
         }
-        /// <summary>游戏内 OSD 服务（设置页要读它的状态、切开关）。</summary>
-         internal OsdService Osd => _osd;
-
-         internal void SetOsdEnabled(bool on) {
-             if (_settings.OsdEnabled == on) return;
-             _settings.OsdEnabled = on;
-             _settings.Save();
-             _osd.SetEnabled(on);
-             _island?.Repaint();
-             
-        }
-
-         /// <summary>
-         /// OSD 的每行文字：和小长条共用设置页「显示内容」那一组勾选。
-         /// RTSS 的 OSD 槽是 ANSI 文本、用自带字体画，中文会变问号，所以这里全用 ASCII 标签；样式、位置、字号都在 RTSS 自己那边设。
-         /// </summary>
-         private string[] BuildOsdLines() {
-             var m = _monitor;
-             var st = _settings;
-             var lines = new List<string>();
-
-             if (st.ShowCpu) {
-                 var cpu = CpuPercent;
-                 var t = m == null || m.CpuStale ? 0f : m.CpuTemp;
-                 lines.Add(t > 0f ? $"CPU {cpu:0}%  {t:0}C" : $"CPU {cpu:0}%");
-                 
-            }
-
-             if (st.ShowGpu) {
-                 var gpu = m == null ? 0 : m.GpuLoad;
-                 var t = m == null || m.GpuStale ? 0f : m.GpuTemp;
-                 lines.Add(t > 0f ? $"GPU {gpu:0}%  {t:0}C" : $"GPU {gpu:0}%");
-                 
-            }
-
-             if (st.ShowRam) {
-                 var used = m != null ? m.RamUsedGb : FastStats.Ram().UsedGb;
-                 var total = m != null ? m.RamTotalGb : FastStats.Ram().TotalGb;
-                 lines.Add($"RAM {RamPercent}%  {used:0.0}/{total:0.0} GB");
-                 
-            }
-
-             if (st.ShowDisk) {
-                 var d = _disk;
-                 if (d.TotalGb > 0.1) lines.Add($"{d.DriveLetter}: {d.Percent:0}%");
-                 
-            }
-
-             if (st.ShowNetwork && _network.HasData)
-                 lines.Add($"NET DN {NetworkMonitor.FormatSpeed(_network.DownBytesPerSec)}  UP {NetworkMonitor.FormatSpeed(_network.UpBytesPerSec)}");
-
-             // FPS / 延迟只在有数的时候出，免得游戏外挂一排 "--"
-            if (st.ShowFps && _fps.Fps > 0) lines.Add($"FPS {_fps.Fps}");
-             if (st.ShowLatency && _latency.Ms > 0) lines.Add($"PING {_latency.Ms} ms");
-
-             return lines.ToArray();
-
-        }
-
          /// <summary>主窗保留可激活：右键菜单、确认框、更新提示都要拿前台。</summary>
          protected override bool AllowActivation => true;
          public bool IsTopMost => TopMost;

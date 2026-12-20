@@ -40,12 +40,6 @@ namespace SysDeck.Core
         public int AutoCleanPercent { get; set; } = 85;
         public int AutoCleanIntervalMin { get; set; } = 30;
 
-        /// <summary>
-        /// 游戏内 OSD：走 RTSS 共享内存，由 RTSS 在游戏自己那一帧里画。
-        /// 默认关闭；RTSS 没装/没开时写不进去，也不会影响别的功能。
-        /// </summary>
-        public bool OsdEnabled { get; set; } = false;
-
         public int WindowX { get; set; } = -1;
         public int WindowY { get; set; } = -1;
 
@@ -102,7 +96,6 @@ namespace SysDeck.Core
                         case "AutoCleanEnabled": if (isBool) settings.AutoCleanEnabled = raw == "true"; break;
                         case "AutoCleanPercent": if (isInt) settings.AutoCleanPercent = int.Parse(raw); break;
                         case "AutoCleanIntervalMin": if (isInt) settings.AutoCleanIntervalMin = int.Parse(raw); break;
-                        case "OsdEnabled": if (isBool) settings.OsdEnabled = raw == "true"; break;
                         case "WindowX": if (isInt) settings.WindowX = int.Parse(raw); break;
                         case "WindowY": if (isInt) settings.WindowY = int.Parse(raw); break;
                         case "Opacity": if (!isBool && !isInt) settings.Opacity = double.Parse(raw, CultureInfo.InvariantCulture); break;
@@ -163,7 +156,6 @@ namespace SysDeck.Core
                 json.Append("  \"AutoCleanEnabled\": ").Append(AutoCleanEnabled ? "true" : "false").Append(",\n");
                 json.Append("  \"AutoCleanPercent\": ").Append(AutoCleanPercent).Append(",\n");
                 json.Append("  \"AutoCleanIntervalMin\": ").Append(AutoCleanIntervalMin).Append(",\n");
-                json.Append("  \"OsdEnabled\": ").Append(OsdEnabled ? "true" : "false").Append(",\n");
                 json.Append("  \"WindowX\": ").Append(WindowX).Append(",\n");
                 json.Append("  \"WindowY\": ").Append(WindowY).Append(",\n");
                 json.Append("  \"BallX\": ").Append(BallX).Append(",\n");
