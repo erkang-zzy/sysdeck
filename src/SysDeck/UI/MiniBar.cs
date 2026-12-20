@@ -27,7 +27,7 @@ namespace SysDeck.UI
         private const float PinWidth = 20f;
         private const float ButtonGap = 4f;
 
-        // 右侧竖火箭（一键加速）：紧挨着图钉左边，点一下静默加速
+        // 最左边的竖火箭（一键加速）：离图钉最远，点加速不会误碰置顶
         private const float RocketWidth = 20f;
         private const float RocketGap = 2f;
         private const float SeparatorWidth = 11f;   // 段间竖线的占位：从 15 收窄，给温度腾地方
@@ -435,7 +435,7 @@ namespace SysDeck.UI
         {
             var g = MeasureGraphics;
 
-            var width = PadLeft + PadRight + PinWidth + RocketGap + RocketWidth;
+            var width = PadLeft + RocketWidth + RocketGap + PadRight + PinWidth;
             for (var i = 0; i < _items.Length; i++)
             {
                 if (i > 0) width += SeparatorWidth;
@@ -817,9 +817,10 @@ namespace SysDeck.UI
                     g.DrawPath(border, path);
             }
 
-            // 文字区宽度固定：各段按模板宽度的比例把余量摊开，别让空档全堆在最右边
-            var areaRight = RocketRect(w, h).Left - ButtonGap;
-            var available = Math.Max(0f, areaRight - PadLeft);
+            // 文字区：左边让开火箭、右边让开图钉；各段按模板宽度的比例把余量摊开
+            var areaRight = PinRect(w, h).Left - ButtonGap;
+            var textLeft = RocketRect(w, h).Right + ButtonGap;
+            var available = Math.Max(0f, areaRight - textLeft);
 
             var widths = new float[_items.Length];
             var natural = 0f;
@@ -835,7 +836,7 @@ namespace SysDeck.UI
 
             var scaleUp = natural > 0 ? Math.Max(1f, available / natural) : 1f;
 
-            var x = PadLeft;
+            var x = textLeft;
             for (var i = 0; i < _items.Length; i++)
             {
                 if (i > 0)
@@ -986,9 +987,9 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
         private RectangleF PinRect(float w, float h) =>
             new(w - PadRight - PinWidth, 2f, PinWidth, h - 4f);
 
-        /// <summary>右侧竖火箭（一键加速），紧挨着图钉左边。</summary>
+        /// <summary>最左边的竖火箭（一键加速）。</summary>
         private RectangleF RocketRect(float w, float h) =>
-            new(w - PadRight - PinWidth - RocketGap - RocketWidth, 2f, RocketWidth, h - 4f);
+            new(PadLeft, 2f, RocketWidth, h - 4f);
 
         /// <summary>
         /// 竖火箭 = 一键加速。常态暖白细描边；悬停亮一块底；跑的时候转橙并轻轻摆；

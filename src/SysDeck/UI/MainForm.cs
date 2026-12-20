@@ -1359,8 +1359,14 @@ namespace SysDeck.UI{
              Render();
              
         }
-         internal void ToggleVisible() {
-             if (Visible) {
+         /// <summary>现在是不是"托盘球"那一态（设置页的「放至托盘」开关要按这个亮，别按主窗可不可见算）。</summary>
+         internal bool IsBallMode => _ball is {
+             IsDisposed: false,
+            Disposing: false,
+            Visible: true
+        };
+
+         internal void ToggleVisible() {             if (Visible) {
                  // 主页面收起来就回到小长条（三态里长条是"常态"）                
                 CollapseToMini();
                  return;

@@ -28,9 +28,15 @@ namespace SysDeck.UI
     public sealed class IslandPanel : GlassForm
     {
         // ---------- 布局（逻辑像素） ----------
-        private const float WidthLogical = 320f;
-        private const float HeightLogical = 430f;
+        private const float WidthLogical = 352f;
+        private const float HeightLogical = 470f;
         private const float PadX = 16f;
+
+        // 右侧竖排栏：透明度竖滑条 + 竖写的说明字。内容区到 ContentRight 为止，别压上去
+        private const float RailWidth = 44f;
+        private const float ContentRight = WidthLogical - RailWidth;
+        private const float RailTop = 94f;
+        private const float RailBottom = 416f;
 
         private const float TitleTop = 4f;
         private const float ActionTop = 30f;
@@ -52,15 +58,21 @@ namespace SysDeck.UI
         private const float GridGapX = 8f;
         private const float GridGapY = 6f;
 
+        // 自动清理：标题 + 开关一行，阈值一行，间隔一行
         private const float Sep3Y = 278f;
-        private const float Sec3Top = 282f;
-        private const float SegTop = 298f;
-        private const float SegH = 26f;
-        private const float OpacityTop = 332f;
-        private const float TrackTop = 348f;
+        private const float AutoTitleTop = 282f;
+        private const float AutoPctTop = 306f;
+        private const float AutoMinTop = 336f;
+        private const float AutoChipH = 24f;
+        private const float AutoLabelW = 46f;
 
-        private const float Sep4Y = 380f;
-        private const float InfoTop = 386f;
+        private const float Sep4Y = 368f;
+        private const float Sec3Top = 372f;
+        private const float SegTop = 388f;
+        private const float SegH = 26f;
+
+        private const float Sep5Y = 422f;
+        private const float InfoTop = 428f;
         private const float InfoH = 22f;
 
         // ---------- 热区编号 ----------
@@ -73,6 +85,12 @@ namespace SysDeck.UI
         private const int HitThemeBase = 30;
         private const int HitSlider = 40;
         private const int HitChipBase = 50;
+        private const int HitAutoClean = 24;
+        private const int HitAutoPctBase = 60;
+        private const int HitAutoMinBase = 70;
+
+        private static readonly int[] PctSteps = { 85, 90, 95 };
+        private static readonly int[] MinSteps = { 15, 30, 60 };
 
         private static readonly string[] ActionLabels = { "清缓存", "内存优化", "退出" };
 
@@ -266,7 +284,7 @@ namespace SysDeck.UI
 
         private static RectangleF ActionRect(int index)
         {
-            const float cellW = (WidthLogical - ActionInset * 2f - ActionGapX * (ActionCount - 1)) / ActionCount;
+            const float cellW = (ContentRight - ActionInset * 2f - ActionGapX * (ActionCount - 1)) / ActionCount;
             return new RectangleF(
                 ActionInset + index * (cellW + ActionGapX),
                 ActionTop,
@@ -276,7 +294,7 @@ namespace SysDeck.UI
         /// <summary>设置四项：两行两列（0 置顶 / 1 开机自启 / 2 放至托盘 / 3 检查更新）。</summary>
         private static RectangleF SettingCellRect(int index)
         {
-            const float cellW = (WidthLogical - PadX * 2f - GridGapX) / 2f;
+            const float cellW = (ContentRight - PadX * 2f - GridGapX) / 2f;
             var col = index % 2;
             var row = index / 2;
             return new RectangleF(
@@ -285,9 +303,20 @@ namespace SysDeck.UI
                 cellW, GridCellH);
         }
 
+        /// <summary>自动清理的阈值 / 间隔小块（每行三块，文字标签占 AutoLabelW）。</summary>
+        private static RectangleF AutoChipRect(float top, int index)
+        {
+            var left = PadX + AutoLabelW;
+            var cellW = (ContentRight - PadX - left - ChipGapX * 2f) / 3f;
+            return new RectangleF(left + index * (cellW + ChipGapX), top, cellW, AutoChipH);
+        }
+
+        private static RectangleF AutoSwitchRect =>
+            new(ContentRight - PadX - 32f, AutoTitleTop + 3f, 32f, 17f);
+
         private static RectangleF ChipRect(int index)
         {
-            const float colW = (WidthLogical - PadX * 2f - ChipGapX * 2f) / 3f;
+            const float colW = (ContentRight - PadX * 2f - ChipGapX * 2f) / 3f;
             var col = index % 3;
             var row = index / 3;
             return new RectangleF(
@@ -298,11 +327,12 @@ namespace SysDeck.UI
 
         private static RectangleF SegRect(int index)
         {
-            const float w = (WidthLogical - PadX * 2f - 16f) / 3f;
+            const float w = (ContentRight - PadX * 2f - 16f) / 3f;
             return new RectangleF(PadX + index * (w + 8f), SegTop, w, SegH);
         }
 
-        private static RectangleF SliderTrack => new(PadX, TrackTop + 6f, WidthLogical - PadX * 2f, 8f);
+        /// <summary>右侧竖滑条：低透明度在下、高在上。</summary>
+        private static RectangleF RailTrack => new(WidthLogical - 34f, RailTop, 8f, RailBottom - RailTop);
 
         // ---------- 画面 ----------
 
@@ -333,35 +363,41 @@ namespace SysDeck.UI
             // 三项主操作（一行三块，做大）
             for (var i = 0; i < ActionCount; i++) DrawAction(g, i, pal);
 
-            DrawDivider(g, w, Sep1Y, pal);
+            DrawDivider(g, Sep1Y, pal);
 
-            // 显示内容：7 个勾选块，两列
+            // 显示内容：7 个勾选块，三列
             TextOut(g, "显示内容", _fSection, pal.TextMuted, new RectangleF(PadX, Sec1Top, 200f, 14f));
             for (var i = 0; i < _chips.Count; i++) DrawChip(g, i, pal);
 
-            DrawDivider(g, w, Sep2Y, pal);
+            DrawDivider(g, Sep2Y, pal);
 
             // 设置四项：两行两列（三个小开关 + 一个检查更新按钮）
             for (var i = 0; i < 4; i++) DrawSettingCell(g, i, pal);
 
-            DrawDivider(g, w, Sep3Y, pal);
+            DrawDivider(g, Sep3Y, pal);
 
-            // 外观：主题 + 透明度
+            // 自动清理：阈值 + 间隔，和内存优化页那份设置是同一组键
+            DrawAutoClean(g, pal);
+
+            DrawDivider(g, Sep4Y, pal);
+
+            // 外观：主题（透明度已经挪到右侧竖栏）
             TextOut(g, "外观", _fSection, pal.TextMuted, new RectangleF(PadX, Sec3Top, 200f, 14f));
             DrawSegments(g, pal);
-            DrawOpacity(g, w, pal);
 
-            DrawDivider(g, w, Sep4Y, pal);
+            DrawDivider(g, Sep5Y, pal);
 
             var mem = data.RamTotalGb > 0.1
                 ? $"物理内存 {data.RamUsedGb:0.0} / {data.RamTotalGb:0.0} GB"
                 : "物理内存 --";
             TextOut(g, $"{mem}　·　运行 {data.UptimeHours} 小时", _fChip, pal.TextMuted,
-                new RectangleF(PadX, InfoTop, w - PadX * 2f, InfoH), ContentAlignment.MiddleCenter);
+                new RectangleF(PadX, InfoTop, ContentRight - PadX * 2f, InfoH), ContentAlignment.MiddleCenter);
+
+            DrawOpacityRail(g, pal);
 
             // 版本号压在页脚正中：原来贴右下角会被圆角切掉半个字
             TextOut(g, "v" + Updater.VersionText, _fVersion, pal.TextFaint,
-                new RectangleF(PadX, h - 17f, w - PadX * 2f, 12f), ContentAlignment.MiddleCenter);
+                new RectangleF(PadX, h - 17f, ContentRight - PadX * 2f, 12f), ContentAlignment.MiddleCenter);
         }
 
         /// <summary>
@@ -417,10 +453,10 @@ namespace SysDeck.UI
                 (int)Math.Round(a.B + (b.B - a.B) * k));
         }
 
-        private static void DrawDivider(Graphics g, float w, float y, Palette pal)
+        private static void DrawDivider(Graphics g, float y, Palette pal)
         {
             using var line = new Pen(pal.Divider, 1f);
-            g.DrawLine(line, PadX, y, w - PadX, y);
+            g.DrawLine(line, PadX, y, ContentRight - PadX, y);
         }
 
         private void DrawAction(Graphics g, int index, Palette pal)
@@ -463,7 +499,7 @@ namespace SysDeck.UI
             {
                 0 => _main.IsTopMost,
                 1 => AutoStart.IsEnabled(),
-                _ => !_main.Visible          // 主窗不在场 = 已经在托盘里
+                _ => _main.IsBallMode         // 只有真收成了托盘球才算"在托盘里"
             };
 
             var text = index switch
@@ -479,19 +515,7 @@ namespace SysDeck.UI
             // 小开关：32×17，比设置页原来那条 38×20 收一号，好塞进两列
             const float swW = 32f, swH = 17f;
             var sw = new RectangleF(rect.Right - 9f - swW, rect.Y + (rect.Height - swH) / 2f, swW, swH);
-
-            using (var path = RoundedPath(sw, swH / 2f))
-            {
-                using (var fill = new SolidBrush(on ? pal.Accent : pal.SwitchOff))
-                    g.FillPath(fill, path);
-                using var border = new Pen(on ? Color.FromArgb(0, 0, 0, 0) : Color.FromArgb(120, pal.TextMuted), 1f);
-                g.DrawPath(border, path);
-            }
-
-            var knobR = swH / 2f - 2f;
-            var knobX = on ? sw.Right - knobR - 2f : sw.Left + knobR + 2f;
-            using var knob = new SolidBrush(on ? pal.AccentText : Color.FromArgb(245, 255, 255, 255));
-            g.FillEllipse(knob, knobX - knobR, sw.Y + swH / 2f - knobR, knobR * 2f, knobR * 2f);
+            DrawSmallSwitch(g, sw, on, lit, pal);
         }
 
         private static int SettingHit(int index) => index switch
@@ -569,27 +593,98 @@ namespace SysDeck.UI
             }
         }
 
-        private void DrawOpacity(Graphics g, float w, Palette pal)
+        /// <summary>右侧竖排栏：透明度滑条（低在下、高在上）+ 竖着写的说明字。</summary>
+        private void DrawOpacityRail(Graphics g, Palette pal)
         {
-            TextOut(g, "透明度", _fSection, pal.TextMuted, new RectangleF(PadX, OpacityTop, 120f, 14f));
-            TextOut(g, $"{(int)Math.Round(_main.Settings.Opacity * 100)}%", _fSection, pal.TextMuted,
-                new RectangleF(w - PadX - 80f, OpacityTop, 80f, 14f), ContentAlignment.MiddleRight);
+            var track = RailTrack;
 
-            var track = SliderTrack;
             using (var back = new SolidBrush(pal.Track))
-                g.FillRectangle(back, track);
+            using (var path = RoundedPath(track, track.Width / 2f))
+                g.FillPath(back, path);
 
-            var ratio = (float)((_main.Settings.Opacity - 0.2) / 0.8);
-            ratio = Num.Clamp(ratio, 0f, 1f);
+            var ratio = Num.Clamp((float)((_main.Settings.Opacity - 0.2) / 0.8), 0f, 1f);
+            var knobY = track.Bottom - track.Height * ratio;
 
-            using (var accent = new SolidBrush(pal.Accent))
-                g.FillRectangle(accent, new RectangleF(track.X, track.Y, track.Width * ratio, track.Height));
+            // 已选中的那一段：从圆钮铺到底
+            if (track.Bottom - knobY > 0.6f)
+            {
+                using var accent = new SolidBrush(pal.Accent);
+                using var path = RoundedPath(
+                    new RectangleF(track.X, knobY, track.Width, track.Bottom - knobY), track.Width / 2f);
+                g.FillPath(accent, path);
+            }
 
-            var knobX = track.X + track.Width * ratio;
+            var cx = track.X + track.Width / 2f;
             using (var knob = new SolidBrush(pal.AccentText))
-                g.FillEllipse(knob, knobX - 5.2f, track.Y + track.Height / 2f - 5.2f, 10.4f, 10.4f);
+                g.FillEllipse(knob, cx - 5.2f, knobY - 5.2f, 10.4f, 10.4f);
             using (var ring = new Pen(pal.Accent, 1.6f))
-                g.DrawEllipse(ring, knobX - 5.2f, track.Y + track.Height / 2f - 5.2f, 10.4f, 10.4f);
+                g.DrawEllipse(ring, cx - 5.2f, knobY - 5.2f, 10.4f, 10.4f);
+
+            // 竖写的字：整段旋转 -90°，自下往上读，贴在滑条右边
+            var state = g.Save();
+            g.TranslateTransform(WidthLogical - 20f, RailBottom);
+            g.RotateTransform(-90f);
+            TextOut(g, $"透明度 {(int)Math.Round(_main.Settings.Opacity * 100)}%", _fSection, pal.TextMuted,
+                new RectangleF(0f, 0f, RailBottom - RailTop, 12f), ContentAlignment.MiddleLeft);
+            g.Restore(state);
+        }
+
+        /// <summary>小胶囊开关（32×17），设置格子和自动清理标题行共用。</summary>
+        private static void DrawSmallSwitch(Graphics g, RectangleF sw, bool on, bool lit, Palette pal)
+        {
+            if (lit)
+            {
+                using var ringPath = RoundedPath(RectangleF.Inflate(sw, 1.6f, 1.6f), sw.Height / 2f + 1.6f);
+                using var ring = new Pen(Color.FromArgb(150, pal.Accent), 1.4f);
+                g.DrawPath(ring, ringPath);
+            }
+
+            using (var path = RoundedPath(sw, sw.Height / 2f))
+            {
+                using (var fill = new SolidBrush(on ? pal.Accent : pal.SwitchOff))
+                    g.FillPath(fill, path);
+                using var border = new Pen(on ? Color.FromArgb(0, 0, 0, 0) : Color.FromArgb(120, pal.TextMuted), 1f);
+                g.DrawPath(border, path);
+            }
+
+            var knobR = sw.Height / 2f - 2f;
+            var knobX = on ? sw.Right - knobR - 2f : sw.Left + knobR + 2f;
+            using var knob = new SolidBrush(on ? pal.AccentText : Color.FromArgb(245, 255, 255, 255));
+            g.FillEllipse(knob, knobX - knobR, sw.Y + sw.Height / 2f - knobR, knobR * 2f, knobR * 2f);
+        }
+
+        /// <summary>自动清理区：标题 + 开关、阈值三选一、间隔三选一。</summary>
+        private void DrawAutoClean(Graphics g, Palette pal)
+        {
+            var st = _main.Settings;
+
+            TextOut(g, "自动清理", _fSection, pal.TextMuted, new RectangleF(PadX, AutoTitleTop, 120f, 14f));
+
+            // 开关右边给一句当前策略，不用点开就知道现在是"90% / 每 30 分钟"
+            var hint = st.AutoCleanEnabled ? $"{st.AutoCleanPercent}% · 每 {st.AutoCleanIntervalMin} 分" : "已关闭";
+            TextOut(g, hint, _fSection, pal.TextFaint,
+                new RectangleF(PadX + 64f, AutoTitleTop, ContentRight - PadX - 32f - PadX - 68f, 14f),
+                ContentAlignment.MiddleRight);
+
+            DrawSmallSwitch(g, AutoSwitchRect, st.AutoCleanEnabled, _hover == HitAutoClean, pal);
+
+            TextOut(g, "内存 ≥", _fChip, pal.TextMuted, new RectangleF(PadX, AutoPctTop, AutoLabelW, AutoChipH));
+            for (var i = 0; i < PctSteps.Length; i++)
+                DrawPick(g, AutoChipRect(AutoPctTop, i), $"{PctSteps[i]}%",
+                    st.AutoCleanPercent == PctSteps[i], _hover == HitAutoPctBase + i, pal);
+
+            TextOut(g, "间隔", _fChip, pal.TextMuted, new RectangleF(PadX, AutoMinTop, AutoLabelW, AutoChipH));
+            for (var i = 0; i < MinSteps.Length; i++)
+                DrawPick(g, AutoChipRect(AutoMinTop, i), $"{MinSteps[i]} 分",
+                    st.AutoCleanIntervalMin == MinSteps[i], _hover == HitAutoMinBase + i, pal);
+        }
+
+        /// <summary>单选小块：选中填强调色，和外观那三个主题块同一套画法。</summary>
+        private void DrawPick(Graphics g, RectangleF rect, string text, bool selected, bool lit, Palette pal)
+        {
+            DrawEmboss(g, rect, 7f, pal, lit, true, selected ? pal.Accent : (Color?)null);
+            TextOut(g, text, _fChip, selected ? pal.AccentText : pal.ChipText,
+                new RectangleF(rect.X, rect.Y, rect.Width, rect.Height), ContentAlignment.MiddleCenter);
         }
 
         // ---------- 鼠标 ----------
@@ -609,7 +704,18 @@ namespace SysDeck.UI
                 if (SettingCellRect(i).Contains(point)) return SettingHit(i);
             for (var i = 0; i < 3; i++)
                 if (_segRects[i].Contains(point)) return HitThemeBase + i;
-            if (new RectangleF(SliderTrack.X, SliderTrack.Y - 8f, SliderTrack.Width, SliderTrack.Height + 16f).Contains(point)) return HitSlider;
+
+            // 自动清理：开关 + 阈值/间隔各三块
+            if (AutoSwitchRect.Contains(point)) return HitAutoClean;
+            for (var i = 0; i < PctSteps.Length; i++)
+                if (AutoChipRect(AutoPctTop, i).Contains(point)) return HitAutoPctBase + i;
+            for (var i = 0; i < MinSteps.Length; i++)
+                if (AutoChipRect(AutoMinTop, i).Contains(point)) return HitAutoMinBase + i;
+
+            // 竖滑条：热区左右各放宽 8px，好按
+            var track = RailTrack;
+            if (new RectangleF(track.X - 8f, track.Y - 8f, track.Width + 16f, track.Height + 16f).Contains(point))
+                return HitSlider;
 
             return HitNone;
         }
@@ -715,6 +821,34 @@ namespace SysDeck.UI
                     return;
             }
 
+            // 自动清理：开关 + 阈值 + 间隔，和内存优化页写的是同一组设置键
+            if (hit == HitAutoClean)
+            {
+                var st = _main.Settings;
+                st.AutoCleanEnabled = !st.AutoCleanEnabled;
+                st.Save();
+                Render();
+                return;
+            }
+
+            if (hit >= HitAutoPctBase && hit < HitAutoPctBase + PctSteps.Length)
+            {
+                var st = _main.Settings;
+                st.AutoCleanPercent = PctSteps[hit - HitAutoPctBase];
+                st.Save();
+                Render();
+                return;
+            }
+
+            if (hit >= HitAutoMinBase && hit < HitAutoMinBase + MinSteps.Length)
+            {
+                var st = _main.Settings;
+                st.AutoCleanIntervalMin = MinSteps[hit - HitAutoMinBase];
+                st.Save();
+                Render();
+                return;
+            }
+
             if (hit >= HitThemeBase && hit < HitThemeBase + 3)
             {
                 _main.SetTheme((ThemeKind)(hit - HitThemeBase));
@@ -730,10 +864,10 @@ namespace SysDeck.UI
             }
         }
 
-        /// <summary>放至托盘：主窗在场就收进托盘，已经在托盘（不在场）就把主窗叫回来。</summary>
+        /// <summary>放至托盘：已经是托盘球就展开回来，否则收成球（长条状态点它就是"变成球"）。</summary>
         private void ToggleToTray()
         {
-            if (!_main.Visible)
+            if (_main.IsBallMode)
             {
                 _main.ToggleVisible();
                 return;
@@ -745,10 +879,12 @@ namespace SysDeck.UI
 
         private void UpdateSlider(Point location)
         {
-            var track = SliderTrack;
+            var track = RailTrack;
             var s = DpiScale <= 0 ? 1f : DpiScale;
-            var x = location.X / s;
-            var ratio = Num.Clamp((x - track.X) / track.Width, 0f, 1f);
+            var y = location.Y / s;
+
+            // 竖滑条：往上拖变不透明，往下拖变透
+            var ratio = Num.Clamp((track.Bottom - y) / track.Height, 0f, 1f);
 
             _main.ApplyOpacityValue(0.20 + ratio * 0.80);
             var now = Num.TickMs;
