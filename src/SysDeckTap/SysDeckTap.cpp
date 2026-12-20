@@ -109,6 +109,18 @@ static void LogV(const wchar_t* fmt, va_list ap)
                            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
 
+    // 日志是用来定位"现在这一次"的问题的，不需要历史：超过 1MB 整份丢掉重来。
+    // 不设上限的话，explorer 里这个会话一挂一整天，tap.log 会一直长下去。
+    LARGE_INTEGER size = {};
+    if (GetFileSizeEx(f, &size) && size.QuadPart > 1024 * 1024)
+    {
+        CloseHandle(f);
+        DeleteFileW(path);   // 别的老会话可能还开着，删不掉就继续往原文件写，不影响功能
+        f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f == INVALID_HANDLE_VALUE) return;
+    }
+
     SYSTEMTIME st; GetLocalTime(&st);
     wchar_t line[2048] = {};
     StringCchPrintfW(line, 2048, L"[%02d:%02d:%02d.%03d pid=%u] %s\r\n",
