@@ -100,6 +100,13 @@ namespace SysDeck
                 return;
             }
 
+            if (args.Length > 1 && args[0] == "--menutest")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("menutest", args[1], d => { RunMenuTest(d); return 0; }));
+                return;
+            }
+
             if (args.Length > 1 && args[0] == "--balltest")
             {
                 if (!RequireTempDir(args[1])) return;
@@ -793,6 +800,84 @@ namespace SysDeck
         }
 
 
+        /// <summary>把托盘的「任务栏透明」菜单连同两层子菜单一起弹出来截图，用来核对外观。</summary>
+        private static void RunMenuTest(string dir)
+        {
+            AppInit.Init();
+            MainForm.TestMode = true;
+
+            using var main = new MainForm(true);
+            main.ShowInTaskbar = false;
+            main.Location = new Point(-3000, -3000);
+            main.Show();
+            for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            var menu = main.TrayMenu;
+            menu.Show(new Point(300, 220));
+            MenuPump(30);
+
+            var tb = menu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(it => it.Text.Contains("任务栏"));
+            if (tb == null) { File.WriteAllText(Path.Combine(dir, "menu.log"), "没找到任务栏菜单\r\n"); return; }
+
+            tb.ShowDropDown();
+            MenuPump(30);
+            Shoot(dir, "menu-taskbar.png", tb.DropDown.Bounds);
+
+            var byState = tb.DropDownItems.OfType<ToolStripMenuItem>().FirstOrDefault(it => it.Text.Contains("按场景"));
+            byState?.ShowDropDown();
+            MenuPump(30);
+
+            var first = byState?.DropDownItems.OfType<ToolStripMenuItem>().FirstOrDefault(it => it.Text.Contains("在桌面"));
+            first?.ShowDropDown();
+            MenuPump(30);
+            Shoot(dir, "menu-state.png", Union(tb.DropDown.Bounds, byState!.DropDown.Bounds, first!.DropDown.Bounds));
+
+            File.WriteAllText(Path.Combine(dir, "menu.log"),
+                "菜单项：" + string.Join(" / ", menu.Items.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n" +
+                "任务栏项：" + string.Join(" / ", tb.DropDownItems.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n" +
+                "按场景：" + string.Join(" / ", byState.DropDownItems.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n" +
+                "在桌面时：" + string.Join(" / ", first.DropDownItems.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n");
+
+            // 点一遍菜单，确认开关、四档、按场景都真的落到设置里（自检模式下不动真任务栏）
+            tb.DropDownItems.OfType<ToolStripMenuItem>().First(i => i.Text.Contains("模糊")).PerformClick();
+            byState.DropDownItems.OfType<ToolStripMenuItem>().First(i => i.Text.Contains("窗口最大化")).DropDownItems
+                   .OfType<ToolStripMenuItem>().First(i => i.Text.Contains("全透明")).PerformClick();
+            tb.DropDownItems.OfType<ToolStripMenuItem>().First(i => i.Text.Contains("细线")).PerformClick();
+            MenuPump(10);
+            File.AppendAllText(Path.Combine(dir, "menu.log"),
+                "点完设置：全局=" + SettingsProbe() + "\r\n");
+
+            menu.Close();
+            MenuPump(10);
+        }
+
+
+
+        private static string SettingsProbe()
+        {
+            var cfg = Core.AppSettings.Load();
+            return $"mode={cfg.TaskbarGlassMode} line={cfg.TaskbarLine} max={cfg.TbOnMax} desktop={cfg.TbOnDesktop} window={cfg.TbOnWindow} 启用={cfg.TaskbarEnabled}";
+        }
+
+        private static void MenuPump(int loops)
+        {
+            for (var i = 0; i < loops; i++) { Application.DoEvents(); Thread.Sleep(10); }
+        }
+
+        private static void Shoot(string dir, string name, Rectangle area)
+        {
+            area.Inflate(12, 12);
+            using var bmp = CaptureScreen(area);
+            bmp.Save(Path.Combine(dir, name), System.Drawing.Imaging.ImageFormat.Png);
+        }
+
+        private static Rectangle Union(params Rectangle[] rects)
+        {
+            var result = rects[0];
+            for (var i = 1; i < rects.Length; i++) result = Rectangle.Union(result, rects[i]);
+            return result;
+        }
+
         private static void RunPopupTest()
         {
             var log = Path.Combine(AppContext.BaseDirectory, "popuptest.log");
@@ -1309,7 +1394,7 @@ namespace SysDeck
                     Pump(20);
                     if (bar.Collapsed && Math.Abs(bar.Height - 12) <= 2) break;
                 }
-                Pump(30);
+                MenuPump(30);
 
                 var collapsedNow = bar.Collapsed && Math.Abs(bar.Height - 12) <= 2;
                 if (!collapsedNow) badCollapse++;

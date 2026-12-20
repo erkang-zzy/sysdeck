@@ -48,6 +48,21 @@ namespace SysDeck.Core
         /// <summary>任务栏外观：0 关 / 1 全透明 / 2 模糊 / 3 亚克力（默认关，用户自己开）。</summary>
         public int TaskbarGlassMode { get; set; } = 0;
 
+        /// <summary>任务栏总开关：关掉等于完全不碰任务栏。</summary>
+        public bool TaskbarEnabled { get; set; } = true;
+
+        /// <summary>任务栏顶部那条细线要不要留着（默认隐藏，看起来更干净）。</summary>
+        public bool TaskbarLine { get; set; } = false;
+
+        /// <summary>按场景单独设的档位：-1 跟随全局，0 关 / 1 全透明 / 2 模糊 / 3 亚克力。</summary>
+        public int TbOnDesktop { get; set; } = -1;
+        public int TbOnWindow { get; set; } = -1;
+        public int TbOnMax { get; set; } = -1;
+        public int TbOnStart { get; set; } = -1;
+        public int TbOnSearch { get; set; } = -1;
+        public int TbOnTaskView { get; set; } = -1;
+        public int TbOnBattery { get; set; } = -1;
+
         /// <summary>底板透明度：0.4 明显透，1.0 完全实心。</summary>
         public double Opacity { get; set; } = 0.92;
 
@@ -91,6 +106,15 @@ namespace SysDeck.Core
                         case "MiniPinnedSet": if (isBool) settings.MiniPinnedSet = raw == "true"; break;
                         case "Theme": if (isInt) settings.Theme = int.Parse(raw); break;
                         case "TaskbarGlassMode": if (isInt) settings.TaskbarGlassMode = int.Parse(raw); break;
+                        case "TaskbarEnabled": if (isBool) settings.TaskbarEnabled = raw == "true"; break;
+                        case "TaskbarLine": if (isBool) settings.TaskbarLine = raw == "true"; break;
+                        case "TbOnDesktop": if (isInt) settings.TbOnDesktop = int.Parse(raw); break;
+                        case "TbOnWindow": if (isInt) settings.TbOnWindow = int.Parse(raw); break;
+                        case "TbOnMax": if (isInt) settings.TbOnMax = int.Parse(raw); break;
+                        case "TbOnStart": if (isInt) settings.TbOnStart = int.Parse(raw); break;
+                        case "TbOnSearch": if (isInt) settings.TbOnSearch = int.Parse(raw); break;
+                        case "TbOnTaskView": if (isInt) settings.TbOnTaskView = int.Parse(raw); break;
+                        case "TbOnBattery": if (isInt) settings.TbOnBattery = int.Parse(raw); break;
                         case "ShowCpu": if (isBool) settings.ShowCpu = raw == "true"; break;
                         case "ShowGpu": if (isBool) settings.ShowGpu = raw == "true"; break;
                         case "ShowRam": if (isBool) settings.ShowRam = raw == "true"; break;
@@ -152,6 +176,15 @@ namespace SysDeck.Core
                 json.Append("  \"MiniPinnedSet\": ").Append(MiniPinnedSet ? "true" : "false").Append(",\n");
                 json.Append("  \"Theme\": ").Append(Theme).Append(",\n");
                 json.Append("  \"TaskbarGlassMode\": ").Append(TaskbarGlassMode).Append(",\n");
+                json.Append("  \"TaskbarEnabled\": ").Append(TaskbarEnabled ? "true" : "false").Append(",\n");
+                json.Append("  \"TaskbarLine\": ").Append(TaskbarLine ? "true" : "false").Append(",\n");
+                json.Append("  \"TbOnDesktop\": ").Append(TbOnDesktop).Append(",\n");
+                json.Append("  \"TbOnWindow\": ").Append(TbOnWindow).Append(",\n");
+                json.Append("  \"TbOnMax\": ").Append(TbOnMax).Append(",\n");
+                json.Append("  \"TbOnStart\": ").Append(TbOnStart).Append(",\n");
+                json.Append("  \"TbOnSearch\": ").Append(TbOnSearch).Append(",\n");
+                json.Append("  \"TbOnTaskView\": ").Append(TbOnTaskView).Append(",\n");
+                json.Append("  \"TbOnBattery\": ").Append(TbOnBattery).Append(",\n");
                 json.Append("  \"Opacity\": ").Append(Opacity.ToString("0.####", CultureInfo.InvariantCulture)).Append(",\n");
                 json.Append("  \"ShowCpu\": ").Append(ShowCpu ? "true" : "false").Append(",\n");
                 json.Append("  \"ShowGpu\": ").Append(ShowGpu ? "true" : "false").Append(",\n");

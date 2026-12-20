@@ -210,13 +210,14 @@ namespace SysDeck.UI{
                 }
                 ;
                  ThreadPool.QueueUserWorkItem(warm);
-                 // 任务栏外观（透明 / 模糊 / 亚克力）在上次退出时是什么样，起来就恢复成什么样
-                 if (!TestMode && _settings.TaskbarGlassMode > 0)
+                 // 任务栏外观：按场景（桌面 / 有窗口 / 最大化 / 开始菜单…）自己切档，
+                 // 上次退出时是什么设置，起来就恢复成什么样
+                 if (!TestMode)
                  {
-                     var mode = _settings.TaskbarGlassMode;
                      BeginInvoke(new Action(() =>
                      {
-                         try { TaskbarGlass.Apply(mode); } catch { /* 注入失败只影响观感 */ }
+                         try { TaskbarState.Start(_settings); TaskbarState.ApplyNow(_settings); }
+                         catch { /* 注入失败只影响观感 */ }
                      }));
                  }
 
@@ -253,7 +254,7 @@ namespace SysDeck.UI{
                  _boostTimer?.Dispose();
                  PersistPosition();
                  // 退出就把任务栏还给系统：档位文件写回 off，DLL 那边会还原原生刷子
-                 try { TaskbarGlass.Shutdown(); } catch { /* 退出路径不能抛 */ }
+                 try { TaskbarState.Stop(); TaskbarGlass.Shutdown(); } catch { /* 退出路径不能抛 */ }
                  ClosePopup();
                  CloseIsland();
                  CloseMini();
@@ -555,6 +556,7 @@ namespace SysDeck.UI{
         private ContextMenuStrip BuildTrayMenu() {
              var menu = ThemedMenu.Create();
              menu.Items.Add(ThemedMenu.Item("显示 / 隐藏窗口", ToggleVisible));
+             menu.Items.Add(BuildTaskbarMenu());
              menu.Items.Add(new ToolStripSeparator());
              menu.Items.Add(ThemedMenu.Item("查看详情（曲线 / 内存 Top10）", OpenDetailDialog));
              menu.Items.Add(ThemedMenu.Item("内存优化（可选进程）", OpenMemoryDialog));
@@ -566,6 +568,91 @@ namespace SysDeck.UI{
              menu.Items.Add(ThemedMenu.Item("退出", ExitApp));
              return menu;
              
+        }
+
+        private static string Tick(bool on) => on ? "✓  " : "　　";
+        private static string Dot(bool on) => on ? "●  " : "　　";
+
+        /// <summary>
+        /// 托盘里的「任务栏透明」：照 TranslucentTB 的套路来——
+        /// 总开关、四档单选、按场景各设一档、显示细线。
+        /// </summary>
+        private ToolStripMenuItem BuildTaskbarMenu()
+        {
+            var root = new ToolStripMenuItem("任务栏透明") { Padding = new Padding(2, 4, 2, 4) };
+
+            var enable = ThemedMenu.Item("启用", () => SetTaskbarEnabled(!_settings.TaskbarEnabled));
+            root.DropDownItems.Add(enable);
+            root.DropDownItems.Add(new ToolStripSeparator());
+
+            var modes = new[] { TaskbarGlass.ModeOff, TaskbarGlass.ModeClear, TaskbarGlass.ModeBlur, TaskbarGlass.ModeAcrylic };
+            var globalItems = new ToolStripMenuItem[modes.Length];
+            for (var i = 0; i < modes.Length; i++)
+            {
+                var mode = modes[i];
+                var item = ThemedMenu.Item(TaskbarGlass.NameOf(mode), () => SetTaskbarGlass(mode));
+                globalItems[i] = item;
+                root.DropDownItems.Add(item);
+            }
+            root.DropDownItems.Add(new ToolStripSeparator());
+
+            // 按场景：每个场景再挂一层「跟随全局 / 关 / 全透明 / 模糊 / 亚克力」
+            var byState = new ToolStripMenuItem("按场景") { Padding = new Padding(2, 4, 2, 4) };
+            var nowItem = new ToolStripMenuItem("当前：—") { Enabled = false, Padding = new Padding(2, 4, 2, 4) };
+            byState.DropDownItems.Add(nowItem);
+            byState.DropDownItems.Add(new ToolStripSeparator());
+
+            var stateChildren = new System.Collections.Generic.List<(ToolStripMenuItem parent, TbState state, ToolStripMenuItem[] items)>();
+            foreach (var state in TaskbarState.All)
+            {
+                var s = state;
+                var one = new ToolStripMenuItem(TaskbarState.NameOf(s)) { Padding = new Padding(2, 4, 2, 4) };
+                var opts = new[] { -1, TaskbarGlass.ModeOff, TaskbarGlass.ModeClear, TaskbarGlass.ModeBlur, TaskbarGlass.ModeAcrylic };
+                var optsItems = new ToolStripMenuItem[opts.Length];
+                for (var i = 0; i < opts.Length; i++)
+                {
+                    var opt = opts[i];
+                    var item = ThemedMenu.Item(opt < 0 ? "跟随全局" : TaskbarGlass.NameOf(opt), () => SetTaskbarStateMode(s, opt));
+                    optsItems[i] = item;
+                    one.DropDownItems.Add(item);
+                }
+                stateChildren.Add((one, s, optsItems));
+                byState.DropDownItems.Add(one);
+            }
+            root.DropDownItems.Add(byState);
+            root.DropDownItems.Add(new ToolStripSeparator());
+
+            var line = ThemedMenu.Item("显示任务栏细线", () => SetTaskbarLine(!_settings.TaskbarLine));
+            root.DropDownItems.Add(line);
+            root.DropDownItems.Add(ThemedMenu.Item("打开任务栏设置…", () =>
+            {
+                if (_mini is { IsDisposed: false, Visible: true } bar) ShowIsland(bar);
+                else ShowIsland(this);
+            }));
+
+            // 每次拉开菜单按当前设置刷一遍勾：跟 TranslucentTB 一样，一眼能看出现在是哪一档
+            root.DropDownOpening += (_, _) =>
+            {
+                enable.Text = Tick(_settings.TaskbarEnabled) + "启用";
+                for (var i = 0; i < modes.Length; i++)
+                    globalItems[i].Text = Dot(_settings.TaskbarEnabled && _settings.TaskbarGlassMode == modes[i]) +
+                                          TaskbarGlass.NameOf(modes[i]);
+
+                foreach (var (parent, state, items) in stateChildren)
+                {
+                    var set = TaskbarState.OverrideOf(_settings, state);
+                    var opts = new[] { -1, TaskbarGlass.ModeOff, TaskbarGlass.ModeClear, TaskbarGlass.ModeBlur, TaskbarGlass.ModeAcrylic };
+                    for (var i = 0; i < opts.Length; i++)
+                        items[i].Text = Dot(set == opts[i]) + (opts[i] < 0 ? "跟随全局" : TaskbarGlass.NameOf(opts[i]));
+                    parent.Text = TaskbarState.NameOf(state);
+                }
+
+                var cur = TaskbarState.Current();
+                nowItem.Text = "当前：" + TaskbarState.NameOf(cur);
+                line.Text = Tick(_settings.TaskbarLine) + "显示任务栏细线";
+            };
+
+            return root;
         }
 
          private static int ClampInterval(int value) => Num.Clamp(value, 500, 5000);
@@ -1453,8 +1540,31 @@ namespace SysDeck.UI{
         {
             if (mode < 0 || mode > 3) mode = 0;
             _settings.TaskbarGlassMode = mode;
+            _settings.TaskbarEnabled = true;
             _settings.Save();
-            TaskbarGlass.Apply(mode);
+            if (!TestMode) TaskbarState.ApplyNow(_settings);
+        }
+
+        /// <summary>设置页里那个「关」：只关外观，不动总开关里的细线等其它设置。</summary>
+        internal void SetTaskbarEnabled(bool on)
+        {
+            _settings.TaskbarEnabled = on;
+            _settings.Save();
+            if (!TestMode) TaskbarState.ApplyNow(_settings);
+        }
+
+        internal void SetTaskbarLine(bool show)
+        {
+            _settings.TaskbarLine = show;
+            _settings.Save();
+            if (!TestMode) TaskbarState.ApplyNow(_settings);
+        }
+
+        internal void SetTaskbarStateMode(TbState state, int mode)
+        {
+            TaskbarState.SetOverride(_settings, state, mode);
+            _settings.Save();
+            if (!TestMode) TaskbarState.ApplyNow(_settings);
         }
         // ---------- 自更新 ----------        
         private bool _updateBusy;

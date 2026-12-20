@@ -29,6 +29,8 @@ static void Log(const wchar_t* fmt, ...);
 typedef ABI::Windows::UI::Xaml::Media::IBrush IBrush;
 typedef ABI::Windows::UI::Core::ICoreDispatcher ICoreDispatcher;
 static wchar_t g_mode[24] = L"clear";
+// 任务栏顶部那条细线要不要留：默认隐藏（和 TranslucentTB 的「显示任务栏细线」相反默认）
+static bool g_showLine = false;
 static volatile LONG g_modeDirty = 1;
 // 连上诊断后先晾几秒：explorer 刚起来时 XAML 树还在搭，这时候去改会把它弄崩
 static volatile LONG g_ready = 0;
@@ -56,13 +58,30 @@ static void ReadModeFromDisk()
     if (got == 0) return;
     wchar_t buf[24] = {};
     MultiByteToWideChar(CP_UTF8, 0, raw, (int)got, buf, 24);
-    for (int i = 0; i < 24; i++)
+
+    // 档位文件允许两行：第一行档位，第二行细线（1=显示 0=隐藏）
+    bool line = g_showLine;
+    wchar_t mode[24] = {};
+    int mi = 0;
+    int li = 0;
+    bool inLine2 = false;
+    for (int i = 0; i < 24 && buf[i]; i++)
     {
-        if (buf[i] == L'\r' || buf[i] == L'\n' || buf[i] == L' ' || buf[i] == L'\t') { buf[i] = 0; break; }
+        wchar_t c = buf[i];
+        if (c == L'\r') continue;
+        if (c == L'\n') { inLine2 = true; continue; }
+        if (inLine2) { if (li < 22) line = (c == L'1'); li++; }
+        else if (mi < 22) mode[mi++] = c;
     }
-    if (buf[0] && lstrcmpW(buf, g_mode) != 0)
+    if (li > 0 && line != g_showLine)
     {
-        lstrcpynW(g_mode, buf, 24);
+        g_showLine = line;
+        InterlockedExchange(&g_modeDirty, 1);
+        Log(L"细线切换为 %s", g_showLine ? L"显示" : L"隐藏");
+    }
+    if (mode[0] && lstrcmpW(mode, g_mode) != 0)
+    {
+        lstrcpynW(g_mode, mode, 24);
         InterlockedExchange(&g_modeDirty, 1);
         Log(L"档位切换为 %s", g_mode);
     }
@@ -452,8 +471,9 @@ private:
         if (lstrcmpW(tag, L"BackgroundFill") == 0) _fillHandle = h;
         else if (lstrcmpW(tag, L"BackgroundStroke") == 0) _strokeHandle = h;
 
-        // 第一次见到时记下原生刷子，供"关闭"档还原
-        if (lstrcmpW(tag, L"BackgroundFill") == 0 && !_hasOrigFill)
+        // 第一次见到时记下原生刷子，供"关闭"档 / 显示细线时还原
+        bool isStroke = lstrcmpW(tag, L"BackgroundStroke") == 0;
+        if (!isStroke && !_hasOrigFill)
         {
             IBrush* orig = nullptr;
             if (SUCCEEDED(shape->get_Fill(&orig)))
@@ -463,13 +483,29 @@ private:
                 Log(L"记下原生 Fill 刷=%p", orig);
             }
         }
+        if (isStroke && !_hasOrigStroke)
+        {
+            IBrush* orig = nullptr;
+            if (SUCCEEDED(shape->get_Fill(&orig)))
+            {
+                _origStroke = orig;
+                _hasOrigStroke = TRUE;
+                Log(L"记下原生 Stroke 刷=%p", orig);
+            }
+        }
 
+        // 细线开关：显示=保留原生那条，隐藏=上面那条线刷成空
         if (InterlockedExchange(&g_modeDirty, 0) == 1) ReadModeFromDisk();
 
-        if (lstrcmpW(g_mode, L"off") == 0)
+        if (lstrcmpW(g_mode, L"off") == 0 || (isStroke && g_showLine))
         {
-            hr = shape->put_Fill(_origFill);
-            Log(L"[%s] 档位 off -> 还原原生刷 hr=0x%08X", tag, hr);
+            hr = shape->put_Fill(isStroke ? _origStroke : _origFill);
+            Log(L"[%s] 档位 %s -> 还原原生刷 hr=0x%08X", tag, g_mode, hr);
+        }
+        else if (isStroke)
+        {
+            hr = shape->put_Fill(nullptr);
+            Log(L"[BackgroundStroke] 细线隐藏 hr=0x%08X", hr);
         }
         else if (lstrcmpW(g_mode, L"acrylic") == 0)
         {
@@ -505,6 +541,8 @@ private:
     BOOL _bgApplied = FALSE;
     IBrush* _origFill = nullptr;
     BOOL _hasOrigFill = FALSE;
+    IBrush* _origStroke = nullptr;
+    BOOL _hasOrigStroke = FALSE;
     ICoreDispatcher* _dispatcher = nullptr;
     InstanceHandle _fillHandle = 0;
     InstanceHandle _strokeHandle = 0;
@@ -557,7 +595,7 @@ static DWORD WINAPI ModeWatch(LPVOID)
     Log(L"档位监视线程启动");
     for (;;)
     {
-        Sleep(700);
+        Sleep(250);
         // 文件里读到的档位和内存里不同，ReadModeFromDisk 会把 g_modeDirty 置 1
         wchar_t before[24] = {};
         lstrcpynW(before, g_mode, 24);

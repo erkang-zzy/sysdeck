@@ -80,14 +80,15 @@ namespace SysDeck.Core
             }
         }
 
-        /// <summary>切档：先写档位文件（已注入的话 DLL 会自己实时应用），需要时再注入。</summary>
-        public static void Apply(int mode)
+        /// <summary>切档：先写档位文件（已注入的话 DLL 会自己实时应用），需要时再注入。
+        /// 文件内容两行：第一行档位，第二行细线（1 显示 / 0 隐藏）。</summary>
+        public static void Apply(int mode, bool showLine = false)
         {
             _wantMode = mode;
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(ModeFile)!);
-                File.WriteAllText(ModeFile, TokenOf(mode), new UTF8Encoding(false));
+                File.WriteAllText(ModeFile, TokenOf(mode) + (showLine ? "\n1" : "\n0"), new UTF8Encoding(false));
             }
             catch
             {
