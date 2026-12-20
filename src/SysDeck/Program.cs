@@ -2839,11 +2839,23 @@ namespace SysDeck
                 tipBar.RaiseForTest();                    // 浮板在底边中央，被别的窗口盖住就永远测不到高亮
                 for (var i = 0; i < 8; i++) { Application.DoEvents(); Thread.Sleep(10); }
                 var arrowPt = tipBar.ArrowCenterScreen();
+                // 先把光标挪开再挪回来：如果光标本来就在箭头上，SetCursorPos 不会产出 WM_MOUSEMOVE，
+                // 悬停状态就不会刷新 —— 这是"有时候红有时候绿"的来源
+                SetCursorPos(20, 400);
+                for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
                 SetCursorPos(arrowPt.X, arrowPt.Y);
-                for (var i = 0; i < 25; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                // 悬停提示窗是独立的顶层小窗，出现位置就在光标底下：它会先抢走命中，
+                // 之后条子收到 WM_MOUSELEAVE，_hoverArrow 又变回 false。
+                // 所以不能"等 250ms 再读一次"，要在这一小段里持续采样，只要亮过就算过。
                 var hoverArrowField = typeof(UI.MiniBar).GetField("_hoverArrow", flags);
                 log.Check("反射取到 _hoverArrow", hoverArrowField != null, "改名的话高亮永远读成 false");
-                var hoverArrow = hoverArrowField != null && Equals(hoverArrowField.GetValue(tipBar), true);
+                var hoverArrow = false;
+                for (var i = 0; i < 25 && !hoverArrow; i++)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(10);
+                    if (hoverArrowField != null && Equals(hoverArrowField.GetValue(tipBar), true)) hoverArrow = true;
+                }
                 log.Check("悬停箭头 高亮", hoverArrow, $"光标={arrowPt}");
                 Shot(Path.Combine(directory, "start-arrow-hover.png"));
                 SetCursorPos(20, 400);
