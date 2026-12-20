@@ -97,6 +97,7 @@ namespace SysDeck.Core
                 var got = 0;
                 try
                 {
+                    StallWatch.Phase("启动·帧率会话");
                     // 会话名固定：同一台机器上只允许一个实例在数帧
                     using var session = new TraceEventSession("SysDeckFps", null) { StopOnDispose = true };
                     _session = session;
@@ -106,6 +107,7 @@ namespace SysDeck.Core
                     parser.All += OnEvent;
 
                     _ready = true;
+                    StallWatch.Phase("运行中");
                     Diag = "ETW 运行中";
                     Interlocked.Exchange(ref _events, 0);
 

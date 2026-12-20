@@ -181,6 +181,8 @@ namespace SysDeck.UI{
                  // 从球展开后点到别处能收回去                
                 _timer.Start();
                  _warmTimer.Start();
+                 // 盯一下 UI 线程自己的空档：启动/退出时"鼠标卡"到底是整机卡，还是我们界面自己被堵住
+                 Core.StallWatch.TrackUi();
                  // 驱动 / 网卡的重活从这一拍起交给后台读数线程
                  StartReads();
              _game.Start();
@@ -259,6 +261,11 @@ namespace SysDeck.UI{
                 }
                  _timer.Stop();
                  _timer.Dispose();
+                 Core.StallWatch.Phase("退出·清理");
+                 // 收尾都在 UI 线程上做：先把托盘菜单的外部点击监听停掉。
+                 // （以前这里挂的是全局鼠标/键盘钩子，回调跑在我们的 UI 线程上，
+                 //   这段时间整机输入都得等我们，用户看到的就是"退出时鼠标卡住"。）
+                 ThemedMenu.OutsideClick.DetachAll();
                  _warmTimer?.Stop();
                  _warmTimer?.Dispose();
                  _warmTimer = null;
@@ -272,9 +279,10 @@ namespace SysDeck.UI{
                  PersistPosition();
                  // 退出就把任务栏还给系统：档位文件写回 off，DLL 那边会还原原生刷子
                  try { TaskbarState.Stop(); TaskbarGlass.Shutdown(); } catch { /* 退出路径不能抛 */ }
-                 ClosePopup();
-                 CloseIsland();
-                 CloseMini();
+                 // 这里绝对不能 Close 兄弟窗体：Application.ExitInternal 正在遍历窗体集合，
+                 // 中途删项会让枚举器当场抛"集合已修改"（退出时弹 .NET 报错框就是这么来的）。
+                 // 只隐藏 + 断引用，真正的销毁交给 WinForms 自己那一轮收尾。
+                 HideSiblingsForExit();
                  // 托盘图标和菜单也得自己收：NotifyIcon 不接管外面塞进来的 Icon
                  var trayIcon = _tray.Icon;
                  _tray.Visible = false;
@@ -282,7 +290,9 @@ namespace SysDeck.UI{
                  _trayMenu.Dispose();
                  trayIcon?.Dispose();
              _game.Dispose();
+                 Core.StallWatch.Phase("退出·传感器卸载");
                  StopReads();   // 停读数线程 + 释放传感器（顺序不能反）
+                 Core.StallWatch.Phase("退出·收尾");
                  _fps.Dispose();
                  _latency.Dispose();
                  _fTitle.Dispose();
@@ -295,6 +305,7 @@ namespace SysDeck.UI{
                  _fInfo.Dispose();
                  _fButton.Dispose();
                  Acrylic.ReleaseSurface();
+                 Core.StallWatch.StopUi();
                  
             }
             ;
@@ -549,6 +560,10 @@ namespace SysDeck.UI{
         }
          /// <summary>        /// 退出前先问一句：动作面板里「退出」紧挨着「设置」，手滑点错就没得救了。        /// 确认框复用玻璃风格的 ConfirmForm，跟内存优化、缓存清理那边同一个皮。        /// </summary>
          public void ExitApplication() {
+             // 先把托盘菜单的外部点击监听停掉：确认框和我们自己的收尾都在 UI 线程上，
+             // 监听还在跑的话没有必要，退出路径上不该留任何后台轮询。
+             if (ThemedMenu.OutsideClick.IsHooked) Core.Diag.Write("[menu] 退出前监听还在，强制停掉");
+             ThemedMenu.OutsideClick.DetachAll();
              var owner = (IWin32Window?)(_mini is {
                  IsDisposed: false, Visible: true 
             }
@@ -1481,7 +1496,31 @@ namespace SysDeck.UI{
              
         }
          /// <summary>主窗离开底边（被拖走、或者收起来）时，把托盘里的球收掉。</summary>
-         private void CloseBall() {
+          /// <summary>
+         /// 退出时把兄弟窗体（面板 / 长条 / 球 / 详情页…）都藏起来并断开引用，
+         /// 但不在这里 Close —— 见 FormClosing 里的说明：枚举中途删项会抛"集合已修改"。
+         /// </summary>
+         private void HideSiblingsForExit() {
+             HideForExit(_island);
+             HideForExit(_mini);
+             HideForExit(_ball);
+             HideForExit(_detailForm);
+             HideForExit(_memoryForm);
+             HideForExit(_cacheForm);
+             _island = null;
+             _mini = null;
+             _ball = null;
+             _detailForm = null;
+             _memoryForm = null;
+             _cacheForm = null;
+         }
+
+         private static void HideForExit(Form? form) {
+             if (form is not { IsDisposed: false, Disposing: false }) return;
+             try { form.Hide(); } catch { /* 收尾阶段窗体可能已经没了 */ }
+         }
+
+        private void CloseBall() {
              var ball = _ball;
              _ball = null;
              if (ball is {
@@ -1872,7 +1911,12 @@ namespace SysDeck.UI{
              _settings.Save();
              
         }
+         /// <summary>自检用：直接走托盘「退出」那条收尾路径（跳过确认框），用来复现退出崩溃。</summary>
+         internal void ExitFromTrayForTest() {
+             ExitApp();
+        }
          private void ExitApp() {
+             ThemedMenu.OutsideClick.DetachAll();   // 双保险：退出路径上不留任何后台监听
              _timer.Stop();
              PersistPosition();
              _settings.Save();

@@ -129,6 +129,9 @@ namespace SysDeck.UI
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 Core.Diag.Write($"菜单点击「{item.Text.Trim()}」");
+                // 动作里可能弹确认框、可能直接退出程序：这期间先摘掉全局鼠标/键盘钩子。
+                // 钩子回调跑在我们的 UI 线程上，线程一忙整机输入就被拖住，收尾阶段尤其明显。
+                OutsideClick.Suspend();
                 try
                 {
                     action();
@@ -136,6 +139,10 @@ namespace SysDeck.UI
                 catch (Exception ex)
                 {
                     Core.Diag.Write($"菜单点击「{item.Text.Trim()}」抛异常：{ex.GetType().Name} {ex.Message}");
+                }
+                finally
+                {
+                    OutsideClick.Resume();
                 }
                 Core.Diag.Write($"菜单点击「{item.Text.Trim()}」动作完成 {Core.Diag.Ms(sw)}ms");
                 CloseRoot(item);
@@ -156,6 +163,8 @@ namespace SysDeck.UI
                 OutsideClick.Attach(menu);
             };
             menu.Closed += (_, _) => OutsideClick.Detach(menu);
+            // 菜单被直接销毁（程序退出时常见）也要把钩子摘干净，不能指望 Closed 一定到
+            menu.Disposed += (_, _) => OutsideClick.DetachAll();
             // 子菜单是按需展开的，每次展开都重新松一遍
             menu.Opening += (_, _) => Relax(menu);
         }
@@ -373,65 +382,104 @@ namespace SysDeck.UI
             timer.Start();
         }
 
-        /// <summary>只负责一件事：菜单开着的时候，鼠标点到菜单外面（或按 Esc）就把菜单关掉。</summary>
+        /// <summary>
+        /// 只负责一件事：菜单开着的时候，鼠标点到菜单外面（或按 Esc）就把菜单关掉。
+        ///
+        /// 早先这里挂的是 WH_MOUSE_LL / WH_KEYBOARD_LL 全局钩子，代价很隐蔽：低层钩子的回调
+        /// 跑在装钩子的线程（我们的 UI 线程）上，只要那一刻 UI 线程在忙——比如退出时释放传感器、
+        /// 弹确认框——整机的鼠标输入都得排队等我们，用户看到的就是"移动鼠标卡住"。
+        /// 实测还发现菜单收掉后钩子会漏挂（AutoClose=false 时 Closed 不一定触发）。
+        /// 现在改成 35ms 轮询按键状态：不碰输入链，任何时候都不会拖住鼠标。
+        /// </summary>
         internal static class OutsideClick
         {
             private static ContextMenuStrip? _root;
-            private static IntPtr _mouseHook;
-            private static IntPtr _keyHook;
-            private static HookProc? _mouseProc;
-            private static HookProc? _keyProc;
+            private static ContextMenuStrip? _suspended;
+            private static System.Windows.Forms.Timer? _poll;
+            private static bool _leftDown;
+            private static bool _escDown;
 
             internal static void Poke() { if (_root is { } r) CloseLater(r); }
+
+            /// <summary>当前是否在盯（自检 / 退出前检查用，语义沿用"有没有在监听外面点击"）。</summary>
+            internal static bool IsHooked => _poll != null;
 
             internal static void Attach(ContextMenuStrip root)
             {
                 _root = root;
-                if (_mouseHook == IntPtr.Zero)
-                {
-                    _mouseProc ??= MouseCallback;
-                    _mouseHook = SetWindowsHookEx(WhMouseLl, _mouseProc, IntPtr.Zero, 0);
-                }
-                if (_keyHook == IntPtr.Zero)
-                {
-                    _keyProc ??= KeyCallback;
-                    _keyHook = SetWindowsHookEx(WhKeyboardLl, _keyProc, IntPtr.Zero, 0);
-                }
+                StartPoll();
             }
 
             internal static void Detach(ContextMenuStrip root)
             {
                 if (!ReferenceEquals(_root, root)) return;
                 _root = null;
-                if (_mouseHook != IntPtr.Zero) { UnhookWindowsHookEx(_mouseHook); _mouseHook = IntPtr.Zero; }
-                if (_keyHook != IntPtr.Zero) { UnhookWindowsHookEx(_keyHook); _keyHook = IntPtr.Zero; }
+                StopPoll();
             }
 
-            private static IntPtr MouseCallback(int code, IntPtr wParam, IntPtr lParam)
+            /// <summary>立刻停止监听并断开引用：退出流程一开始就调它，别让任何东西留到进程收尾。</summary>
+            internal static void DetachAll()
             {
-                if (code >= 0)
-                {
-                    var msg = wParam.ToInt32();
-                    if (msg is WmLButtonDown or WmRButtonDown or WmMButtonDown)
-                    {
-                        var data = Marshal.PtrToStructure<MsllHookStruct>(lParam);
-                        var point = new Point(data.Pt.X, data.Pt.Y);
-                        var root = _root;
-                        if (root != null && !Inside(root, point)) CloseLater(root);
-                    }
-                }
-                return CallNextHookEx(_mouseHook, code, wParam, lParam);
+                _root = null;
+                _suspended = null;
+                StopPoll();
             }
 
-            private static IntPtr KeyCallback(int code, IntPtr wParam, IntPtr lParam)
+            /// <summary>动作执行期间暂停监听（可能弹确认框、可能直接退出程序），菜单还开着再接着盯。</summary>
+            internal static void Suspend()
             {
-                if (code >= 0 && wParam.ToInt32() == WmKeyDown)
-                {
-                    var vk = Marshal.ReadInt32(lParam);
-                    if (vk == VkEscape && _root is { } root) CloseLater(root);
-                }
-                return CallNextHookEx(_keyHook, code, wParam, lParam);
+                if (_root == null) return;
+                _suspended = _root;
+                StopPoll();
             }
+
+            internal static void Resume()
+            {
+                var root = _suspended;
+                _suspended = null;
+                if (root is not { IsDisposed: false }) return;
+                if (!root.Visible) return;
+                _root = root;
+                StartPoll();
+            }
+
+            private static void StartPoll()
+            {
+                if (_poll != null) return;
+                _leftDown = Down(VkLButton);
+                _escDown = Down(VkEscape);
+                _poll = new System.Windows.Forms.Timer { Interval = 35 };
+                _poll.Tick += (_, _) => Poll();
+                _poll.Start();
+            }
+
+            private static void StopPoll()
+            {
+                var timer = _poll;
+                _poll = null;
+                _leftDown = false;
+                _escDown = false;
+                if (timer == null) return;
+                try { timer.Stop(); timer.Dispose(); } catch { /* 收尾阶段随手 */ }
+            }
+
+            private static void Poll()
+            {
+                var root = _root;
+                // 菜单被收起来（或被销毁）就停：不然这个 35ms 的定时器会在后台一直空转
+                if (root is not { IsDisposed: false } || !root.Visible) { StopPoll(); return; }
+
+                // 只在"刚按下"那一拍判一次：按住不放不会连着收层
+                var left = Down(VkLButton);
+                if (left && !_leftDown && !Inside(root, Cursor.Position)) CloseLater(root);
+                _leftDown = left;
+
+                var esc = Down(VkEscape);
+                if (esc && !_escDown) CloseLater(root);
+                _escDown = esc;
+            }
+
+            private static bool Down(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
             private static void CloseLater(ContextMenuStrip root)
             {
@@ -487,41 +535,11 @@ namespace SysDeck.UI
                 return false;
             }
 
-            private const int WhMouseLl = 14;
-            private const int WhKeyboardLl = 13;
-            private const int WmLButtonDown = 0x0201;
-            private const int WmRButtonDown = 0x0204;
-            private const int WmMButtonDown = 0x0207;
-            private const int WmKeyDown = 0x0100;
+            private const int VkLButton = 0x01;
             private const int VkEscape = 0x1B;
 
-            private delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
-
-            [StructLayout(LayoutKind.Sequential)]
-            private struct Point32
-            {
-                public int X;
-                public int Y;
-            }
-
-            [StructLayout(LayoutKind.Sequential)]
-            private struct MsllHookStruct
-            {
-                public Point32 Pt;
-                public uint MouseData;
-                public uint Flags;
-                public uint Time;
-                public IntPtr ExtraInfo;
-            }
-
-            [DllImport("user32.dll", SetLastError = true)]
-            private static extern IntPtr SetWindowsHookEx(int idHook, HookProc proc, IntPtr hMod, uint threadId);
-
-            [DllImport("user32.dll", SetLastError = true)]
-            private static extern bool UnhookWindowsHookEx(IntPtr hook);
-
             [DllImport("user32.dll")]
-            private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
+            private static extern short GetAsyncKeyState(int vKey);
         }
 
         private sealed class Renderer : ToolStripRenderer        {

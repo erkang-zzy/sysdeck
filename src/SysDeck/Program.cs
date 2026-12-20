@@ -216,6 +216,28 @@ namespace SysDeck
                 return;
             }
 
+            if (args.Length > 0 && args[0] == "--boottrace")
+            {
+                // 复现"启动 / 退出时鼠标卡一下"：起一遍真实启动路径（自动预热传感器、注入任务栏），
+                // 干跑若干秒再自己退出，期间卡顿探针会把 ≥40ms 的空档写进 ui.log。
+                var seconds = 8;
+                if (args.Length > 1 && (!int.TryParse(args[1], out seconds) || seconds < 3 || seconds > 60))
+                    seconds = 8;
+                RunBootTrace(seconds);
+                return;
+            }
+
+            if (args.Length > 0 && args[0] == "--exittest")
+            {
+                // 复现"从托盘退出"那条路：真启动 → 若干秒后走托盘退出的收尾（跳过确认框）。
+                // 之前这条路上 Application.Exit() 遍历窗体时我们又 Close() 兄弟窗体，会抛"集合已修改"。
+                var seconds = 4;
+                if (args.Length > 1 && (!int.TryParse(args[1], out seconds) || seconds < 2 || seconds > 60))
+                    seconds = 4;
+                RunExitTest(seconds);
+                return;
+            }
+
             if (args.Length > 0 && args[0] == "--noblur") UI.Acrylic.BlurEnabled = false;
 
             // 正常运行时也要有人兜住异常：否则 UI 线程一次未捕获异常就是「程序突然消失」
@@ -231,7 +253,71 @@ namespace SysDeck
 
             RestoreStaleSettings();   // 上次自检被强杀留下的备份，先还原成用户的配置
             AppInit.Init();
+            // 卡顿探针平时不开：它要 1ms 精度 + 一千次唤醒/秒，排查时才用 --stalltrace 打开
+            Core.StallWatch.Enabled = Array.IndexOf(args, "--stalltrace") >= 0;
+            Core.StallWatch.Start();
+            Core.StallWatch.Phase("启动·主窗");
             Application.Run(new MainForm(startInMini: true));
+            Core.StallWatch.Stop();
+        }
+
+        /// <summary>
+        /// 启动 / 退出卡顿的复现器：脚本化地走一遍"开机跑起来 → 自己退出"，
+        /// 期间只做一件事——让 StallWatch 记下每一段 ≥40ms 的系统级空档。
+        /// 结果落在 %LOCALAPPDATA%\SysDeck\ui.log（只筛 [stall] 行）。
+        /// </summary>
+        private static void RunBootTrace(int seconds)
+        {
+            InstallCrashHandlers();   // 这条路径也要留现场，不然只能看到 .NET 默认那个对话框
+            AppInit.Init();
+            Core.StallWatch.Enabled = true;   // 复现器当然要开探针
+            Core.StallWatch.Start();
+            Core.StallWatch.Phase("启动·主窗");
+
+            var main = new MainForm(startInMini: true);
+            var timer = new System.Windows.Forms.Timer { Interval = seconds * 1000 };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                timer.Dispose();
+                Core.StallWatch.Phase("退出·触发");
+                Application.Exit();   // CloseReason=ApplicationExitCall，会走完整收尾
+            };
+            timer.Start();
+
+            Application.Run(main);
+            Core.StallWatch.Stop();
+        }
+
+        /// <summary>从托盘退出那条收尾路径的回归测试：崩了就是退出崩溃又回来了。</summary>
+        private static void RunExitTest(int seconds)
+        {
+            InstallCrashHandlers();
+            AppInit.Init();
+            Core.StallWatch.Enabled = true;
+            Core.StallWatch.Start();
+            Core.StallWatch.Phase("启动·主窗");
+
+            var main = new MainForm(startInMini: true);
+            var timer = new System.Windows.Forms.Timer { Interval = seconds * 1000 };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                timer.Dispose();
+                Core.StallWatch.Phase("退出·托盘");
+                try { main.ExitFromTrayForTest(); }
+                finally
+                {
+                    // ExitApp 内部已经 Application.Exit()；万一没走到，这里兜一下
+                    System.Threading.Tasks.Task.Delay(800)
+                        .ContinueWith(_ => Application.Exit(), TaskScheduler.FromCurrentSynchronizationContext());
+                }
+            };
+            timer.Start();
+
+            Application.Run(main);
+            Core.StallWatch.Stop();
+            Core.Diag.Write("[exittest] 收尾完成");
         }
 
         // ---------- 崩溃兜底 ----------
@@ -276,6 +362,8 @@ namespace SysDeck
             catch { }
 
             if (Interlocked.Exchange(ref _crashReported, 1) != 0) return;
+            // 自检/复现模式下不弹窗：没人点它，进程会一直挂着，脚本那边就等到超时
+            if (MainForm.TestMode) return;
 
             try
             {
@@ -1376,8 +1464,28 @@ namespace SysDeck
                 "点完设置：" + SettingsProbe() + "\r\n" +
                 "菜单还开着吗：" + menu.Visible + "\r\n");
 
+            // 监听台账：菜单开着必须在盯（点外面才收得到），菜单一收必须停干净
+            // ——留着一个 35ms 的轮询或者（更早版本）全局鼠标钩子，收尾阶段会拖住整机鼠标
+            menu.Show(new Point(300, 220));
+            MenuPump(20);
+            tb.ShowDropDown();
+            MenuPump(20);
+            first.ShowDropDown();
+            MenuPump(20);
+            var hookedWhileOpen = UI.ThemedMenu.OutsideClick.IsHooked;
+
+            // 真点一下菜单外面：走的是"按下鼠标 → 关一层"这条真实路径（不是直接调 Poke）
+            var beforeOutside = "根=" + menu.Visible + " 二级=" + tb.DropDown.Visible + " 三级=" + first.DropDown.Visible;
+            MouseClickAt(150, 760, 40);
+            MenuPump(30);
+            var afterOutside = "根=" + menu.Visible + " 二级=" + tb.DropDown.Visible + " 三级=" + first.DropDown.Visible;
+
             menu.Close();
             MenuPump(10);
+            var hookedAfterClose = UI.ThemedMenu.OutsideClick.IsHooked;
+            File.AppendAllText(Path.Combine(dir, "menu.log"),
+                $"监听台账：菜单开着={hookedWhileOpen}（应 True） 全收后={hookedAfterClose}（应 False）\r\n" +
+                $"真点外面：点前 {beforeOutside}｜点后 {afterOutside}\r\n");
         }
 
 

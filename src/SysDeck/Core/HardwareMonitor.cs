@@ -55,6 +55,9 @@ namespace SysDeck.Core
 
         public HardwareMonitor()
         {
+            // 这一段会开内核驱动（装服务 + 加载 .sys），是全系统级的动作，
+            // 卡顿探针标上，方便事后对账"启动时的那一下是哪来的"
+            StallWatch.Phase("启动·传感器开驱动");
             _computer = new Computer
             {
                 IsCpuEnabled = true,
@@ -107,6 +110,7 @@ namespace SysDeck.Core
 
             IsReady = _cpu != null;
             _ = _vram; // 预留：后续版本用于显示虚拟内存
+            StallWatch.Phase("运行中");
         }
 
         private int _lastRefreshAt;
@@ -282,6 +286,7 @@ namespace SysDeck.Core
 
         public void Dispose()
         {
+            StallWatch.Phase("退出·传感器卸驱动");
             lock (_gate)
             {
                 try { _computer.Close(); }

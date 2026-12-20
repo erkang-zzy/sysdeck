@@ -220,6 +220,7 @@ namespace SysDeck.Core
         {
             _watching = false;
             if (!Supported) return;
+            StallWatch.Phase("退出·任务栏还原");
             try
             {
                 if (File.Exists(ModeFile)) File.WriteAllText(ModeFile, "off", new UTF8Encoding(false));
@@ -266,6 +267,13 @@ namespace SysDeck.Core
 
         /// <summary>把 DLL 塞进任务栏线程：SetWindowsHookEx(WH_CALLWNDPROC) + 一条消息触发加载，随后立刻撤钩子。</summary>
         private static void EnsureInjected()
+        {
+            StallWatch.Phase("启动·任务栏注入");
+            try { EnsureInjectedCore(); }
+            finally { StallWatch.Phase("运行中"); }
+        }
+
+        private static void EnsureInjectedCore()
         {
             var dll = EnsureDll();
             if (dll == null) return;
