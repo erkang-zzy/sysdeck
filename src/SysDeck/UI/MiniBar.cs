@@ -30,11 +30,8 @@ namespace SysDeck.UI
         // 最左边的竖火箭（一键加速）：离图钉最远，点加速不会误碰置顶
         private const float RocketWidth = 20f;
         private const float RocketGap = 2f;
-        // 游戏内 OSD 样式：一行一项竖着排，行高 17，最多四项（CPU / GPU / 内存 / FPS）
-        private const float OsdRowLogical = 17f;
-        private const float OsdPadY = 7f;
-        private const float OsdRightPad = 10f;
-        private const int OsdMaxRows = 5;
+        // 游戏态：还是这条横条，只挑最关键的几项，最多 5 项（CPU / GPU / 显存 / 内存 / FPS）
+        private const int GameMaxRows = 5;
         private const float SeparatorWidth = 11f;   // 段间竖线的占位：从 15 收窄，给温度腾地方
         private const float ExtraGap = 2f;          // 负载和温度之间的空隙（贴着一点，别把段撑宽）
 
@@ -110,7 +107,7 @@ namespace SysDeck.UI
         private int _rocketLastTick;    // 火箭连点去抖
         private int _expandLastTick;
         private int _leftAt;            // 鼠标离开的时刻（0 = 还在里面）
-        private bool _gameMode;         // 游戏里：切成竖排 OSD 样式，只留火箭（图钉入口和下拉箭头都不给）
+        private bool _gameMode;         // 游戏里：同一条横条，只留火箭和关键几项（图钉入口和下拉箭头都不给）
         private bool _inside;           // 鼠标这一会儿是不是停在长条上（决定展开时压不压在最前面）
         private int _revealUntil;       // 这段时间内不收起
 
@@ -317,8 +314,8 @@ namespace SysDeck.UI
         }
 
         /// <summary>
-        /// 进出游戏时切样式：游戏里改成竖排 OSD（只留火箭），退出后恢复成横条。
-        /// 只换画法和尺寸，位置不动（长条本来就贴着屏幕顶边，往下长）。
+        /// 进出游戏时换内容：游戏里只挑 CPU / GPU / 显存 / 内存 / FPS 这几项，撤掉图钉和下拉箭头。
+        /// 形态不变——还是顶部正中这条横条，宽度按剩下的项自己缩。
         /// </summary>
         internal void SetGameMode(bool on)
         {
@@ -329,16 +326,7 @@ namespace SysDeck.UI
 
             ApplyPinState();
             FitToItems();
-            if (_placed) PlaceOsdIfGame();
             Render();
-        }
-
-        /// <summary>进/出游戏态后把窗口挪到对应位置（OSD 在右上角；退出游戏回顶部正中）。</summary>
-        private void PlaceOsdIfGame()
-        {
-            var area = Screen.FromRectangle(new Rectangle(Left + Width / 2, Top, 1, 1)).WorkingArea;
-            var p = _gameMode ? OsdLocation(Size, area) : new Point(area.Left + (area.Width - Width) / 2, area.Top + TargetTop());
-            Location = ClampToArea(p, area);
         }
 
         internal bool GameMode => _gameMode;
@@ -386,9 +374,7 @@ namespace SysDeck.UI
                 area.Top + TargetTop());
         }
 
-        private float CurrentHeightLogical() => _gameMode
-            ? OsdPadY * 2f + OsdRowIndices().Count * OsdRowLogical
-            : (_collapsed ? CollapsedLogical : HeightLogical);
+        private float CurrentHeightLogical() => _collapsed ? CollapsedLogical : HeightLogical;
 
         /// <summary>收起成线时窗口只留线那么宽，不占整条屏幕顶边（不然会挡住别的窗口点标题栏）。</summary>
         private const float CollapsedLineLogical = 168f;
@@ -414,7 +400,7 @@ namespace SysDeck.UI
         /// <summary>按当前文字长度算出的窗口宽度（6px 一档，数字每秒变也不会抖）。</summary>
         private float FitWidthLogical()
         {
-            var width = _gameMode ? OsdDesiredWidth() : DesiredWidth();
+            var width = DesiredWidth();
             return Math.Max(96, ((int)Math.Ceiling(width) + 5) / 6 * 6);
         }
 
@@ -442,11 +428,7 @@ namespace SysDeck.UI
             if (_placed)
             {
                 var area = Screen.FromRectangle(new Rectangle(centerX, top, 1, 1)).WorkingArea;
-                Location = ClampToArea(
-                    _gameMode
-                        ? OsdLocation(new Size(physical, height), area)
-                        : new Point(centerX - physical / 2, top),
-                    area);
+                Location = ClampToArea(new Point(centerX - physical / 2, top), area);
             }
 
             // 改完尺寸必须自己推一帧：分层窗口的像素不是系统画的，
@@ -454,18 +436,6 @@ namespace SysDeck.UI
             Diag($"FitToItems 改尺寸 -> {physical}x{height} at ({Left},{Top}) collapsed={_collapsed}");
             ForceRender();
         }
-
-        /// <summary>
-        /// OSD 卡片的落点：屏幕右上角，离顶边和右边各留 12px。
-        /// 顶部正中是最差的位置——很多游戏把 boss 血条、任务提示摆在那儿，正中央又正好压视线。
-        /// </summary>
-        private Point OsdLocation(Size size, Rectangle area)
-        {
-            var margin = (int)Math.Round(OsdMarginLogical * _dpi);
-            return new Point(area.Right - size.Width - margin, area.Top + margin);
-        }
-
-        private const float OsdMarginLogical = 12f;
 
         private Point ClampToArea(Point p, Rectangle area) => new(
             Num.Clamp(p.X, area.Left, Math.Max(area.Left, area.Right - Width)),
@@ -482,17 +452,23 @@ namespace SysDeck.UI
             return g;
         }
 
-        // ---------- 游戏内 OSD 样式 ----------
+
+        // ---------- 要画哪几项 ----------
 
         /// <summary>
-        /// 游戏里只上四项：CPU、GPU、内存、FPS（按这个优先级挑，挑不满就按原顺序补）。
-        /// 网络/磁盘/延迟这些在游戏里没什么用，竖排一长串反而糊住画面。
+        /// 平时按设置里勾的全画；游戏里只挑最关键的几项（CPU / GPU / 显存 / 内存 / FPS）。
+        /// 网络/磁盘/延迟在游戏里没什么用，多一段只是把条撑长、糊住画面。
         /// </summary>
-        private System.Collections.Generic.List<int> OsdRowIndices()
+        private System.Collections.Generic.List<int> BarRows()
         {
-            var rows = new System.Collections.Generic.List<int>(OsdMaxRows);
-            string[] priority = { "CPU", "GPU", "显存", "内存", "FPS" };
+            var rows = new System.Collections.Generic.List<int>(Math.Max(_items.Length, 1));
+            if (!_gameMode)
+            {
+                for (var i = 0; i < _items.Length; i++) rows.Add(i);
+                return rows;
+            }
 
+            string[] priority = { "CPU", "GPU", "显存", "内存", "FPS" };
             foreach (var key in priority)
             {
                 for (var i = 0; i < _items.Length; i++)
@@ -502,87 +478,25 @@ namespace SysDeck.UI
                     rows.Add(i);
                     break;
                 }
+                if (rows.Count >= GameMaxRows) break;
             }
 
             if (rows.Count == 0)
-                for (var i = 0; i < Math.Min(OsdMaxRows, _items.Length); i++) rows.Add(i);
+                for (var i = 0; i < Math.Min(GameMaxRows, _items.Length); i++) rows.Add(i);
 
             return rows;
-        }
-
-        /// <summary>OSD 卡片的宽度：最宽那一行 + 右边那枚火箭。</summary>
-        private float OsdDesiredWidth()
-        {
-            var g = MeasureGraphics;
-            var text = 0f;
-            var rows = OsdRowIndices();
-
-            foreach (var i in rows)
-            {
-                var extra = ExtraSample(i);
-                var mainW = Math.Max(Measure(g, _items[i]),
-                                     Measure(g, i < _templates.Length ? _templates[i] : _items[i]));
-                var row = mainW + (extra.Length > 0 ? ExtraGap + Measure(g, extra, _fTemp) : 0f);
-                text = Math.Max(text, row);
-            }
-
-            return PadLeft + text + 6f + RocketWidth + OsdRightPad;
-        }
-
-        /// <summary>
-        /// OSD 卡片：深色圆角底 + 一列"项名 数值"，右边竖着一枚火箭（点一下就是个一键加速）。
-        /// 底色比横条更透一点，压在游戏画面上不至于糊成一块黑。
-        /// </summary>
-        private void DrawOsdCard(Graphics g, float w, float h, float k, int textA)
-        {
-            using (var path = RoundedPath(new RectangleF(0.5f, 0.5f, w - 1f, h - 1f), 8f))
-            {
-                using (var fill = new SolidBrush(Color.FromArgb(Num.Clamp((int)Math.Round(Alpha * 0.8f), 60, 220), 12, 17, 26)))
-                    g.FillPath(fill, path);
-                using (var border = new Pen(Color.FromArgb((int)Math.Round(78 * k), 255, 255, 255), 1f))
-                    g.DrawPath(border, path);
-            }
-
-            var rows = OsdRowIndices();
-            var rocket = RocketRect(w, h);
-            var left = PadLeft;
-            var right = rocket.Left - 6f;
-            var y = OsdPadY;
-            var textColor = Color.FromArgb(textA, 255, 255, 255);
-
-            foreach (var i in rows)
-            {
-                var extra = ExtraText(i);
-                var extraSample = ExtraSample(i);
-
-                // 温度紧跟在数值后面（不再推到右边），宽度按模板算，60°→100° 不会让后面的字乱跑
-                var mainW = Math.Max(Measure(g, _items[i]),
-                                     Measure(g, i < _templates.Length ? _templates[i] : _items[i]));
-
-                TextOut(g, _items[i], _fText, textColor,
-                    new RectangleF(left, y, Math.Max(mainW, 1f), OsdRowLogical), ContentAlignment.MiddleLeft);
-
-                if (extra.Length > 0 && extraSample.Length > 0)
-                {
-                    var tempW = Math.Max(Measure(g, extra, _fTemp), Measure(g, extraSample, _fTemp));
-                    TextOut(g, extra, _fTemp, Color.FromArgb(Math.Min(255, textA + 4), 250, 214, 152),
-                        new RectangleF(left + mainW + ExtraGap, y, tempW + 4f, OsdRowLogical), ContentAlignment.MiddleLeft);
-                }
-
-                y += OsdRowLogical;
-            }
-
-            DrawRocketButton(g, w, h, k, textA);
         }
 
         private float DesiredWidth()
         {
             var g = MeasureGraphics;
 
-            var width = PadLeft + RocketWidth + RocketGap + PadRight + PinWidth;
-            for (var i = 0; i < _items.Length; i++)
+            var width = PadLeft + RocketWidth + RocketGap + PadRight + (_gameMode ? 0f : PinWidth);
+            var rows = BarRows();
+            for (var r = 0; r < rows.Count; r++)
             {
-                if (i > 0) width += SeparatorWidth;
+                var i = rows[r];
+                if (r > 0) width += SeparatorWidth;
 
                 // 宽度只看"最宽样子"：模板优先，没有模板就把数字统一放宽成三位，
                 // 这样数值每秒在变也不会挪动图钉的位置
@@ -939,13 +853,7 @@ namespace SysDeck.UI
             var k = alpha / 250f;
             var textA = Num.Clamp((int)Math.Round(255 * k) + 40, 0, 255);
 
-            // 游戏里换一套画法：竖排 OSD 卡片，只留火箭，不画图钉和下拉箭头
-            if (_gameMode)
-            {
-                DrawOsdCard(g, w, h, k, textA);
-                return;
-            }
-
+            // 游戏里就是同一条横条，只是少了图钉和下拉箭头、只留最关键的几项
             // 收起/展开动画：长条一边缩小一边淡出，细线同时淡入，中间不会硬切
             var t = Num.Clamp(_collapseT, 0f, 1f);
             if (t >= 0.999f)
@@ -968,36 +876,39 @@ namespace SysDeck.UI
                     g.DrawPath(border, path);
             }
 
-            // 文字区：左边让开火箭、右边让开图钉；各段按模板宽度的比例把余量摊开
-            var areaRight = PinRect(w, h).Left - ButtonGap;
+            // 文字区：左边让开火箭、右边让开图钉（游戏态没有图钉）；各段按模板宽度的比例把余量摊开
+            var rows = BarRows();
+            var areaRight = (_gameMode ? w - PadRight : PinRect(w, h).Left) - ButtonGap;
             var textLeft = RocketRect(w, h).Right + ButtonGap;
             var available = Math.Max(0f, areaRight - textLeft);
 
-            var widths = new float[_items.Length];
+            var widths = new float[rows.Count];
             var natural = 0f;
-            for (var i = 0; i < _items.Length; i++)
+            for (var r = 0; r < rows.Count; r++)
             {
+                var i = rows[r];
                 var sample = i < _templates.Length ? _templates[i] : _items[i];
                 var mainW = Math.Max(Measure(g, sample), Measure(g, _items[i]));
                 var extra = ExtraSample(i);
-                widths[i] = mainW + (extra.Length > 0 ? ExtraGap + Math.Max(Measure(g, extra, _fTemp), Measure(g, ExtraText(i), _fTemp)) : 0f);
-                natural += widths[i];
+                widths[r] = mainW + (extra.Length > 0 ? ExtraGap + Math.Max(Measure(g, extra, _fTemp), Measure(g, ExtraText(i), _fTemp)) : 0f);
+                natural += widths[r];
             }
-            if (_items.Length > 1) natural += SeparatorWidth * (_items.Length - 1);
+            if (rows.Count > 1) natural += SeparatorWidth * (rows.Count - 1);
 
             var scaleUp = natural > 0 ? Math.Max(1f, available / natural) : 1f;
 
             var x = textLeft;
-            for (var i = 0; i < _items.Length; i++)
+            for (var r = 0; r < rows.Count; r++)
             {
-                if (i > 0)
+                var i = rows[r];
+                if (r > 0)
                 {
                     TextOut(g, "｜", _fText, Color.FromArgb((int)Math.Round(70 * k), 255, 255, 255),
                         new RectangleF(x, 0, SeparatorWidth, h - 4.5f), ContentAlignment.MiddleCenter);
                     x += SeparatorWidth;
                 }
 
-                var slot = widths[i] * scaleUp;
+                var slot = widths[r] * scaleUp;
                 var extraSample = ExtraSample(i);
                 var extraText = ExtraText(i);
 
@@ -1036,10 +947,13 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
             }
 
             DrawRocketButton(g, w, h, k, textA);
-            DrawPinButton(g, w, h, k, textA);
+            if (!_gameMode)
+            {
+                DrawPinButton(g, w, h, k, textA);
 
-            // 底边正中的小三角：告诉用户"点这里/往下拉能展开"，整条仍然都能点
-            DrawDownHint(g, w, h, k, textA);
+                // 底边正中的小三角：告诉用户"点这里/往下拉能展开"，整条仍然都能点
+                DrawDownHint(g, w, h, k, textA);
+            }
 
             // 动画后半程把细线叠上来，视觉上就是"长条化成一条线"
             if (t > 0.001f) DrawCollapsedLine(g, w, h, lineAlpha);
@@ -1139,9 +1053,7 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
             new(w - PadRight - PinWidth, 2f, PinWidth, h - 4f);
 
         /// <summary>最左边的竖火箭（一键加速）。</summary>
-        private RectangleF RocketRect(float w, float h) => _gameMode
-            ? new RectangleF(w - PadRight - RocketWidth, (h - 20f) / 2f, RocketWidth, 20f)
-            : new RectangleF(PadLeft, 2f, RocketWidth, h - 4f);
+        private RectangleF RocketRect(float w, float h) => new(PadLeft, 2f, RocketWidth, h - 4f);
 
         /// <summary>
         /// 竖火箭 = 一键加速。常态暖白细描边；悬停亮一块底；跑的时候转橙并轻轻摆；
