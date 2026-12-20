@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
@@ -68,12 +69,53 @@ namespace SysDeck.UI
             return path;
         }
 
-        /// <summary>一条菜单项：统一的内边距，点下去干活。</summary>
+        /// <summary>一条菜单项：统一的内边距，点下去干活，干完把整串菜单收掉。</summary>
         internal static ToolStripMenuItem Item(string text, Action action)
         {
             var item = new ToolStripMenuItem(text) { Padding = new Padding(2, 4, 2, 4) };
-            item.Click += (_, _) => action();
+            item.Click += (_, _) =>
+            {
+                action();
+                CloseRoot(item);
+            };
             return item;
+        }
+
+        /// <summary>
+        /// 让菜单别自己消失：默认的 ToolStripDropDown 一遇到别的窗口抢焦点（我们自己那些置顶小窗很爱抢）
+        /// 就整串收起来，菜单一长根本点不中。改成 AutoClose=false，再自己监听"点了菜单外面才关"。
+        /// </summary>
+        internal static void KeepOpen(ContextMenuStrip menu)
+        {
+            menu.AutoClose = false;
+            menu.Opened += (_, _) =>
+            {
+                Relax(menu);
+                OutsideClick.Attach(menu);
+            };
+            menu.Closed += (_, _) => OutsideClick.Detach(menu);
+            // 子菜单是按需展开的，每次展开都重新松一遍
+            menu.Opening += (_, _) => Relax(menu);
+        }
+
+        private static void Relax(ToolStrip item)
+        {
+            foreach (ToolStripItem child in item.Items)
+            {
+                if (child is not ToolStripMenuItem owner) continue;
+                owner.DropDown.AutoClose = false;
+                Relax(owner.DropDown);
+            }
+        }
+
+        private static void CloseRoot(ToolStripItem item)
+        {
+            ToolStripDropDown? drop = item.Owner as ToolStripDropDown;
+            while (drop != null)
+            {
+                if (drop is ContextMenuStrip menu) { menu.Close(); return; }
+                drop = drop.OwnerItem?.Owner as ToolStripDropDown;
+            }
         }
 
         /// <summary>「主题」子菜单：三套主题，当前那套前面打勾，换完立刻生效。</summary>
@@ -127,8 +169,135 @@ namespace SysDeck.UI
             timer.Start();
         }
 
-        private sealed class Renderer : ToolStripRenderer
+        /// <summary>只负责一件事：菜单开着的时候，鼠标点到菜单外面（或按 Esc）就把菜单关掉。</summary>
+        private static class OutsideClick
         {
+            private static ContextMenuStrip? _root;
+            private static IntPtr _mouseHook;
+            private static IntPtr _keyHook;
+            private static HookProc? _mouseProc;
+            private static HookProc? _keyProc;
+
+            internal static void Attach(ContextMenuStrip root)
+            {
+                _root = root;
+                if (_mouseHook == IntPtr.Zero)
+                {
+                    _mouseProc ??= MouseCallback;
+                    _mouseHook = SetWindowsHookEx(WhMouseLl, _mouseProc, IntPtr.Zero, 0);
+                }
+                if (_keyHook == IntPtr.Zero)
+                {
+                    _keyProc ??= KeyCallback;
+                    _keyHook = SetWindowsHookEx(WhKeyboardLl, _keyProc, IntPtr.Zero, 0);
+                }
+            }
+
+            internal static void Detach(ContextMenuStrip root)
+            {
+                if (!ReferenceEquals(_root, root)) return;
+                _root = null;
+                if (_mouseHook != IntPtr.Zero) { UnhookWindowsHookEx(_mouseHook); _mouseHook = IntPtr.Zero; }
+                if (_keyHook != IntPtr.Zero) { UnhookWindowsHookEx(_keyHook); _keyHook = IntPtr.Zero; }
+            }
+
+            private static IntPtr MouseCallback(int code, IntPtr wParam, IntPtr lParam)
+            {
+                if (code >= 0)
+                {
+                    var msg = wParam.ToInt32();
+                    if (msg is WmLButtonDown or WmRButtonDown or WmMButtonDown)
+                    {
+                        var data = Marshal.PtrToStructure<MsllHookStruct>(lParam);
+                        var point = new Point(data.Pt.X, data.Pt.Y);
+                        var root = _root;
+                        if (root != null && !Inside(root, point)) CloseLater(root);
+                    }
+                }
+                return CallNextHookEx(_mouseHook, code, wParam, lParam);
+            }
+
+            private static IntPtr KeyCallback(int code, IntPtr wParam, IntPtr lParam)
+            {
+                if (code >= 0 && wParam.ToInt32() == WmKeyDown)
+                {
+                    var vk = Marshal.ReadInt32(lParam);
+                    if (vk == VkEscape && _root is { } root) CloseLater(root);
+                }
+                return CallNextHookEx(_keyHook, code, wParam, lParam);
+            }
+
+            private static void CloseLater(ContextMenuStrip root)
+            {
+                try
+                {
+                    if (root.IsDisposed) return;
+                    root.BeginInvoke(new Action(() => { if (!root.IsDisposed) root.Close(); }));
+                }
+                catch
+                {
+                    // 菜单已经收了就算了
+                }
+            }
+
+            /// <summary>点的地方是不是落在菜单（含展开的子菜单）里。</summary>
+            private static bool Inside(ContextMenuStrip root, Point screen)
+            {
+                if (root.Visible && root.Bounds.Contains(screen)) return true;
+                return InsideAny(root, screen);
+            }
+
+            private static bool InsideAny(ToolStrip strip, Point screen)
+            {
+                foreach (ToolStripItem item in strip.Items)
+                {
+                    if (item is not ToolStripMenuItem owner) continue;
+                    var drop = owner.DropDown;
+                    if (!drop.Visible) continue;
+                    if (drop.Bounds.Contains(screen)) return true;
+                    if (InsideAny(drop, screen)) return true;
+                }
+                return false;
+            }
+
+            private const int WhMouseLl = 14;
+            private const int WhKeyboardLl = 13;
+            private const int WmLButtonDown = 0x0201;
+            private const int WmRButtonDown = 0x0204;
+            private const int WmMButtonDown = 0x0207;
+            private const int WmKeyDown = 0x0100;
+            private const int VkEscape = 0x1B;
+
+            private delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct Point32
+            {
+                public int X;
+                public int Y;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct MsllHookStruct
+            {
+                public Point32 Pt;
+                public uint MouseData;
+                public uint Flags;
+                public uint Time;
+                public IntPtr ExtraInfo;
+            }
+
+            [DllImport("user32.dll", SetLastError = true)]
+            private static extern IntPtr SetWindowsHookEx(int idHook, HookProc proc, IntPtr hMod, uint threadId);
+
+            [DllImport("user32.dll", SetLastError = true)]
+            private static extern bool UnhookWindowsHookEx(IntPtr hook);
+
+            [DllImport("user32.dll")]
+            private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
+        }
+
+        private sealed class Renderer : ToolStripRenderer        {
             protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
             {
                 var pal = Theme.P;

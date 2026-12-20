@@ -858,29 +858,23 @@ namespace SysDeck
             MenuPump(30);
             Shoot(dir, "menu-taskbar.png", tb.DropDown.Bounds);
 
-            var byState = tb.DropDownItems.OfType<ToolStripMenuItem>().FirstOrDefault(it => it.Text.Contains("按场景"));
-            byState?.ShowDropDown();
-            MenuPump(30);
-
-            var first = byState?.DropDownItems.OfType<ToolStripMenuItem>().FirstOrDefault(it => it.Text.Contains("在桌面"));
+            var first = tb.DropDownItems.OfType<ToolStripMenuItem>().FirstOrDefault(it => it.Text.Contains("在桌面"));
             first?.ShowDropDown();
             MenuPump(30);
-            Shoot(dir, "menu-state.png", Union(tb.DropDown.Bounds, byState!.DropDown.Bounds, first!.DropDown.Bounds));
+            Shoot(dir, "menu-state.png", Union(tb.DropDown.Bounds, first!.DropDown.Bounds));
 
             File.WriteAllText(Path.Combine(dir, "menu.log"),
-                "菜单项：" + string.Join(" / ", menu.Items.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n" +
+                "一级：" + string.Join(" / ", menu.Items.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n" +
                 "任务栏项：" + string.Join(" / ", tb.DropDownItems.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n" +
-                "按场景：" + string.Join(" / ", byState.DropDownItems.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n" +
                 "在桌面时：" + string.Join(" / ", first.DropDownItems.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n");
 
-            // 点一遍菜单，确认开关、四档、按场景都真的落到设置里（自检模式下不动真任务栏）
-            tb.DropDownItems.OfType<ToolStripMenuItem>().First(i => i.Text.Contains("模糊")).PerformClick();
-            byState.DropDownItems.OfType<ToolStripMenuItem>().First(i => i.Text.Contains("窗口最大化")).DropDownItems
-                   .OfType<ToolStripMenuItem>().First(i => i.Text.Contains("全透明")).PerformClick();
+            // 点一遍菜单，确认真的落到设置里（自检模式下不动真任务栏）
+            first.DropDownItems.OfType<ToolStripMenuItem>().First(i => i.Text.Contains("全透明")).PerformClick();
             tb.DropDownItems.OfType<ToolStripMenuItem>().First(i => i.Text.Contains("细线")).PerformClick();
             MenuPump(10);
             File.AppendAllText(Path.Combine(dir, "menu.log"),
-                "点完设置：全局=" + SettingsProbe() + "\r\n");
+                "点完设置：" + SettingsProbe() + "\r\n" +
+                "菜单还开着吗：" + menu.Visible + "\r\n");
 
             menu.Close();
             MenuPump(10);

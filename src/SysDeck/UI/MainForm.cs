@@ -556,17 +556,14 @@ namespace SysDeck.UI{
 
         private ContextMenuStrip BuildTrayMenu() {
              var menu = ThemedMenu.Create();
-             menu.Items.Add(ThemedMenu.Item("显示 / 隐藏窗口", ToggleVisible));
              menu.Items.Add(BuildTaskbarMenu());
              menu.Items.Add(new ToolStripSeparator());
-             menu.Items.Add(ThemedMenu.Item("查看详情（曲线 / 内存 Top10）", OpenDetailDialog));
-             menu.Items.Add(ThemedMenu.Item("内存优化（可选进程）", OpenMemoryDialog));
-             menu.Items.Add(ThemedMenu.Item("清理缓存", OpenCacheDialog));
-             menu.Items.Add(ThemedMenu.ThemeMenu(SetTheme));
              menu.Items.Add(ThemedMenu.Item("检查更新…", () => CheckUpdates(true)));
              menu.Items.Add(new ToolStripSeparator());
              menu.Items.Add(ThemedMenu.Item("关于 SysDeck", ShowAbout));
              menu.Items.Add(ThemedMenu.Item("退出", ExitApp));
+             // 菜单不会因为别的窗口抢焦点就自己收起来，只有点菜单外面才关
+             ThemedMenu.KeepOpen(menu);
              return menu;
              
         }
@@ -575,33 +572,16 @@ namespace SysDeck.UI{
         private static string Dot(bool on) => on ? "●  " : "　　";
 
         /// <summary>
-        /// 托盘里的「任务栏透明」：照 TranslucentTB 的套路来——
-        /// 总开关、四档单选、按场景各设一档、显示细线。
+        /// 托盘里的「任务栏透明」：照 TranslucentTB 的套路，但只留场景这一层——
+        /// 全局档位在设置页里选，这里管的是「在桌面时 / 有窗口时 / 最大化时…」各用哪一档。
         /// </summary>
         private ToolStripMenuItem BuildTaskbarMenu()
         {
             var root = new ToolStripMenuItem("任务栏透明") { Padding = new Padding(2, 4, 2, 4) };
 
-            var enable = ThemedMenu.Item("启用", () => SetTaskbarEnabled(!_settings.TaskbarEnabled));
-            root.DropDownItems.Add(enable);
-            root.DropDownItems.Add(new ToolStripSeparator());
-
-            var modes = new[] { TaskbarGlass.ModeOff, TaskbarGlass.ModeClear, TaskbarGlass.ModeBlur, TaskbarGlass.ModeAcrylic };
-            var globalItems = new ToolStripMenuItem[modes.Length];
-            for (var i = 0; i < modes.Length; i++)
-            {
-                var mode = modes[i];
-                var item = ThemedMenu.Item(TaskbarGlass.NameOf(mode), () => SetTaskbarGlass(mode));
-                globalItems[i] = item;
-                root.DropDownItems.Add(item);
-            }
-            root.DropDownItems.Add(new ToolStripSeparator());
-
-            // 按场景：每个场景再挂一层「跟随全局 / 关 / 全透明 / 模糊 / 亚克力」
-            var byState = new ToolStripMenuItem("按场景") { Padding = new Padding(2, 4, 2, 4) };
             var nowItem = new ToolStripMenuItem("当前：—") { Enabled = false, Padding = new Padding(2, 4, 2, 4) };
-            byState.DropDownItems.Add(nowItem);
-            byState.DropDownItems.Add(new ToolStripSeparator());
+            root.DropDownItems.Add(nowItem);
+            root.DropDownItems.Add(new ToolStripSeparator());
 
             var stateChildren = new System.Collections.Generic.List<(ToolStripMenuItem parent, TbState state, ToolStripMenuItem[] items)>();
             foreach (var state in TaskbarState.All)
@@ -618,29 +598,17 @@ namespace SysDeck.UI{
                     one.DropDownItems.Add(item);
                 }
                 stateChildren.Add((one, s, optsItems));
-                byState.DropDownItems.Add(one);
+                root.DropDownItems.Add(one);
             }
-            byState.DropDownItems.Add(new ToolStripSeparator());
-            byState.DropDownItems.Add(ThemedMenu.Item("全部恢复跟随全局", ClearTaskbarOverrides));
-            root.DropDownItems.Add(byState);
-            root.DropDownItems.Add(new ToolStripSeparator());
 
+            root.DropDownItems.Add(new ToolStripSeparator());
             var line = ThemedMenu.Item("显示任务栏细线", () => SetTaskbarLine(!_settings.TaskbarLine));
             root.DropDownItems.Add(line);
-            root.DropDownItems.Add(ThemedMenu.Item("打开任务栏设置…", () =>
-            {
-                if (_mini is { IsDisposed: false, Visible: true } bar) ShowIsland(bar);
-                else ShowIsland(this);
-            }));
+            root.DropDownItems.Add(ThemedMenu.Item("全部恢复跟随全局", ClearTaskbarOverrides));
 
-            // 每次拉开菜单按当前设置刷一遍勾：跟 TranslucentTB 一样，一眼能看出现在是哪一档
+            // 每次拉开菜单按当前设置刷一遍勾
             root.DropDownOpening += (_, _) =>
             {
-                enable.Text = Tick(_settings.TaskbarEnabled) + "启用";
-                for (var i = 0; i < modes.Length; i++)
-                    globalItems[i].Text = Dot(_settings.TaskbarEnabled && _settings.TaskbarGlassMode == modes[i]) +
-                                          TaskbarGlass.NameOf(modes[i]);
-
                 foreach (var (parent, state, items) in stateChildren)
                 {
                     var set = TaskbarState.OverrideOf(_settings, state);
@@ -652,11 +620,10 @@ namespace SysDeck.UI{
 
                 var cur = TaskbarState.Current();
                 var hit = TaskbarState.OverrideOf(_settings, cur);
+                var global = _settings.TaskbarEnabled ? TaskbarGlass.NameOf(_settings.TaskbarGlassMode) : "关";
                 nowItem.Text = hit >= 0
                     ? "当前：" + TaskbarState.NameOf(cur) + "（用它设的 " + TaskbarGlass.NameOf(hit) + "）"
-                    : "当前：" + TaskbarState.NameOf(cur) + "（跟随全局）";
-                var setCount = TaskbarState.All.Count(s => TaskbarState.OverrideOf(_settings, s) >= 0);
-                byState.Text = setCount > 0 ? "按场景（已设 " + setCount + " 个）" : "按场景";
+                    : "当前：" + TaskbarState.NameOf(cur) + "（跟随全局：" + global + "）";
                 line.Text = Tick(_settings.TaskbarLine) + "显示任务栏细线";
             };
 
