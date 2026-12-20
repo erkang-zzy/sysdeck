@@ -25,12 +25,10 @@ namespace SysDeck.UI
         private const float HintLine = 14.5f;
         private const float SysTitleTop = 100f;
         private const float SysRowTop = 122f;
-        private const float AutoTitleTop = 210f;
-        private const float AutoPctRow = 236f;
-        private const float AutoMinRow = 260f;
-        private const float ProcTitleTop = 290f;
-        private const float ProcHeadTop = 314f;
-        private const float ProcRowTop = 334f;
+        // 自动清理已经挪到设置页（一处入口就够），这里直接接进程区
+        private const float ProcTitleTop = 208f;
+        private const float ProcHeadTop = 232f;
+        private const float ProcRowTop = 252f;
 
         private static readonly string[] ProtectedProcesses =
         {
@@ -59,15 +57,13 @@ namespace SysDeck.UI
 
         private readonly List<ProcRow> _processes = new();
         private readonly bool[] _sysChecked = { true, true, true };
-        private readonly AppSettings _settings;
 
         private bool _busy;
         private int _offset;
         private int _visibleRows = 10;
 
-        public MemoryForm(AppSettings? settings = null) : base("内存优化", 560f, 682f)
+        public MemoryForm(AppSettings? settings = null) : base("内存优化", 560f, 632f)
         {
-            _settings = settings ?? AppSettings.Load();
 
             AddButton("close", "关闭", false, 74f);
             AddButton("rescan", "重新扫描", false, 86f);
@@ -142,8 +138,6 @@ namespace SysDeck.UI
             TextOut(g, "系统缓存（可勾选）", FTiny, InkMuted, new RectangleF(16f, SysTitleTop, 240f, 22f));
             for (var i = 0; i < 3; i++) DrawSysRow(g, i);
 
-            // 自动清理
-            DrawAutoSection(g);
 
             // 进程区标题
             TextOut(g, "高占用进程（按工作集排序，勾选要优化的）", FTiny, InkMuted, new RectangleF(16f, ProcTitleTop, 420f, 22f));
@@ -158,70 +152,6 @@ namespace SysDeck.UI
                 g.DrawLine(hair, 14f, headerY + 20f, LogicalWidth - 14f, headerY + 20f);
 
             DrawProcessRows(g);
-        }
-
-        private static readonly int[] PctSteps = { 85, 90, 95 };
-        private static readonly int[] MinSteps = { 15, 30, 60 };
-
-        private const float AutoChipW = 68f;
-        private const float AutoChipGap = 6f;
-        private const float AutoChipLeft = 80f;
-        private const float AutoChipH = 22f;
-
-        private RectangleF ToggleRect => new(LogicalWidth - 16f - 42f, AutoTitleTop + 5f, 42f, 20f);
-        private static RectangleF PctChipRect(int i) =>
-            new(AutoChipLeft + i * (AutoChipW + AutoChipGap), AutoPctRow, AutoChipW, AutoChipH);
-        private static RectangleF MinChipRect(int i) =>
-            new(AutoChipLeft + i * (AutoChipW + AutoChipGap), AutoMinRow, AutoChipW, AutoChipH);
-
-        private void DrawAutoSection(Graphics g)
-        {
-            TextOut(g, "自动清理（超过阈值自动执行）", FTiny, InkMuted, new RectangleF(16f, AutoTitleTop, 420f, 22f));
-
-            var on = _settings.AutoCleanEnabled;
-            var box = ToggleRect;
-            using (var path = RoundedPath(box, box.Height / 2f))
-            using (var fill = new SolidBrush(on ? Color.FromArgb(235, 64, 150, 245) : Color.FromArgb(105, 108, 120, 140)))
-                g.FillPath(fill, path);
-
-            var knob = new RectangleF(on ? box.Right - box.Height + 2f : box.X + 2f, box.Y + 2f, box.Height - 4f, box.Height - 4f);
-            using (var path = RoundedPath(knob, knob.Height / 2f))
-            using (var fill = new SolidBrush(Color.FromArgb(250, 255, 255, 255)))
-                g.FillPath(fill, path);
-
-            // 阈值和间隔都摆出来，点哪个就是哪个，不用循环猜
-            TextOut(g, "内存 ≥", FTiny, InkMuted, new RectangleF(16f, AutoPctRow, 62f, AutoChipH));
-            for (var i = 0; i < PctSteps.Length; i++)
-                DrawRadio(g, PctChipRect(i), $"{PctSteps[i]}%",
-                    _settings.AutoCleanPercent == PctSteps[i], HoverKey == "pct:" + i);
-
-            TextOut(g, "间隔", FTiny, InkMuted, new RectangleF(16f, AutoMinRow, 62f, AutoChipH));
-            for (var i = 0; i < MinSteps.Length; i++)
-                DrawRadio(g, MinChipRect(i), $"{MinSteps[i]} 分钟",
-                    _settings.AutoCleanIntervalMin == MinSteps[i], HoverKey == "min:" + i);
-
-            // 只有真的清过一次才占位置，平时这行留白，免得看着像一长串说明
-            if (!string.IsNullOrEmpty(MainForm.AutoCleanStatus))
-                TextOut(g, MainForm.AutoCleanStatus, FTiny, InkSoft,
-                    new RectangleF(312f, AutoMinRow, LogicalWidth - 328f, AutoChipH), ContentAlignment.MiddleRight);
-        }
-
-        // 和底栏按钮同一套画法：选中＝主按钮（淡蓝底＋蓝字），未选＝普通按钮（白底＋深字）
-        private void DrawRadio(Graphics g, RectangleF rect, string text, bool on, bool hover)
-        {
-            using (var path = RoundedPath(RectangleF.Inflate(rect, -0.5f, -0.5f), 9f))
-            {
-                using (var fill = new SolidBrush(on
-                    ? Color.FromArgb(hover ? 255 : 226, AccentSoft)
-                    : Color.FromArgb(hover ? 232 : 186, 255, 255, 255)))
-                    g.FillPath(fill, path);
-                using (var border = new Pen(on
-                    ? Color.FromArgb(255, 120, 176, 246)
-                    : Color.FromArgb(180, 255, 255, 255), 1f))
-                    g.DrawPath(border, path);
-            }
-
-            TextOut(g, text, FButton, on ? Accent : Ink, rect, ContentAlignment.MiddleCenter);
         }
 
         private void DrawSysRow(Graphics g, int i)
@@ -277,11 +207,6 @@ namespace SysDeck.UI
 
         protected override string HitArea(PointF p)
         {
-            if (ToggleRect.Contains(p)) return "auto";
-            for (var i = 0; i < PctSteps.Length; i++)
-                if (PctChipRect(i).Contains(p)) return "pct:" + i;
-            for (var i = 0; i < MinSteps.Length; i++)
-                if (MinChipRect(i).Contains(p)) return "min:" + i;
 
             for (var i = 0; i < 3; i++)
             {
@@ -301,22 +226,7 @@ namespace SysDeck.UI
         protected override void OnBodyClick(PointF p)
         {
             var hit = HitArea(p);
-            if (hit == "auto")
-            {
-                _settings.AutoCleanEnabled = !_settings.AutoCleanEnabled;
-                _settings.Save();
-            }
-            else if (hit.StartsWith("pct:", StringComparison.Ordinal))
-            {
-                _settings.AutoCleanPercent = PctSteps[int.Parse(hit.Substring(4))];
-                _settings.Save();
-            }
-            else if (hit.StartsWith("min:", StringComparison.Ordinal))
-            {
-                _settings.AutoCleanIntervalMin = MinSteps[int.Parse(hit.Substring(4))];
-                _settings.Save();
-            }
-            else if (hit.StartsWith("sys:", StringComparison.Ordinal))
+            if (hit.StartsWith("sys:", StringComparison.Ordinal))
             {
                 var i = int.Parse(hit.Substring(4));
                 _sysChecked[i] = !_sysChecked[i];
