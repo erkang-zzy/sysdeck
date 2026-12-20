@@ -883,7 +883,26 @@ namespace SysDeck
                 "在桌面时：" + string.Join(" / ", first.DropDownItems.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n" +
                 "互斥检查：" + mutual + "\r\n");
 
+            // 点菜单外面：一次一层
+            second.ShowDropDown();
+            MenuPump(20);
+            var layers = "开始 根=" + menu.Visible + " 二级=" + tb.DropDown.Visible + " 三级=" + second.DropDown.Visible;
+            for (var i = 1; i <= 3; i++)
+            {
+                UI.ThemedMenu.OutsideClick.Poke();
+                MenuPump(20);
+                layers += "\r\n第" + i + "次点外面 根=" + menu.Visible + " 二级=" + tb.DropDown.Visible +
+                          " 三级=" + second.DropDown.Visible;
+            }
+            File.AppendAllText(Path.Combine(dir, "menu.log"), "逐层关闭：" + layers + "\r\n");
+
             // 点一遍菜单，确认真的落到设置里（自检模式下不动真任务栏）
+            menu.Show(new Point(300, 220));
+            MenuPump(20);
+            tb.ShowDropDown();
+            MenuPump(20);
+            first.ShowDropDown();
+            MenuPump(20);
             first.DropDownItems.OfType<ToolStripMenuItem>().First(i => i.Text.Contains("全透明")).PerformClick();
             tb.DropDownItems.OfType<ToolStripMenuItem>().First(i => i.Text.Contains("细线")).PerformClick();
             MenuPump(10);

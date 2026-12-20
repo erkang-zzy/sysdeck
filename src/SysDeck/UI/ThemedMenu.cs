@@ -197,13 +197,15 @@ namespace SysDeck.UI
         }
 
         /// <summary>只负责一件事：菜单开着的时候，鼠标点到菜单外面（或按 Esc）就把菜单关掉。</summary>
-        private static class OutsideClick
+        internal static class OutsideClick
         {
             private static ContextMenuStrip? _root;
             private static IntPtr _mouseHook;
             private static IntPtr _keyHook;
             private static HookProc? _mouseProc;
             private static HookProc? _keyProc;
+
+            internal static void Poke() { if (_root is { } r) CloseLater(r); }
 
             internal static void Attach(ContextMenuStrip root)
             {
@@ -259,12 +261,33 @@ namespace SysDeck.UI
                 try
                 {
                     if (root.IsDisposed) return;
-                    root.BeginInvoke(new Action(() => { if (!root.IsDisposed) root.Close(); }));
+                    root.BeginInvoke(new Action(() =>
+                    {
+                        if (root.IsDisposed) return;
+                        // 点外面一次只收一层：先收最深那级，收完还想收就再点一次
+                        var deepest = Deepest(root);
+                        if (deepest != null) deepest.Close();
+                        else root.Close();
+                    }));
                 }
                 catch
                 {
                     // 菜单已经收了就算了
                 }
+            }
+
+            /// <summary>从根往下找最深的一个还开着的子菜单；没有就返回 null。</summary>
+            private static ToolStripDropDown? Deepest(ToolStrip strip)
+            {
+                ToolStripDropDown? found = null;
+                foreach (ToolStripItem item in strip.Items)
+                {
+                    if (item is not ToolStripMenuItem owner) continue;
+                    var drop = owner.DropDown;
+                    if (!drop.Visible) continue;
+                    found = Deepest(drop) ?? drop;
+                }
+                return found;
             }
 
             /// <summary>点的地方是不是落在菜单（含展开的子菜单）里。</summary>
