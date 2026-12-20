@@ -18,6 +18,7 @@ namespace SysDeck.UI
         private readonly AppSettings _settings;
         private readonly Cleaner _cleaner = new Cleaner();
         private readonly MemoryStats _stats = new MemoryStats();
+        private RtssOsd _osd;
         private readonly Timer _tick;
         private readonly StringFormat _tight = (StringFormat)StringFormat.GenericTypographic.Clone();
 
@@ -93,11 +94,66 @@ namespace SysDeck.UI
             Reposition();
             Invalidate();
 
+            UpdateOsd();
+
             if (_settings.AutoClean && !_autoBusy && _ticks % 30 == 0)
             {
                 var m = _sampler.Snapshot();
                 if (_cleaner.ShouldAutoRun(m.RamPercent, _settings.AutoCleanThreshold))
                     RunClean(true);
+            }
+        }
+
+        /// <summary>RTSS 游戏内 OSD：每秒写一行纯 ASCII 数据；RTSS 没跑就每 15 秒重试一次。</summary>
+        private void UpdateOsd()
+        {
+            if (!_settings.RtssOsd)
+            {
+                if (_osd != null && _osd.Ready)
+                {
+                    _osd.Clear();
+                    _osd.Dispose();
+                    _osd = null;
+                }
+                return;
+            }
+
+            if (_osd == null || !_osd.Ready)
+            {
+                if (_ticks % 15 != 1) return;
+                _osd?.Dispose();
+                _osd = new RtssOsd();
+                if (!_osd.Ready) return;
+            }
+
+            var m = _sampler.Snapshot();
+            var text = string.Format(
+                "CPU {0}% {1}C   GPU {2}% {3}C   RAM {4}% {5}G   UP {6}  DN {7}",
+                m.CpuPercent.ToString("0"),
+                m.CpuTemp.ToString("0"),
+                m.GpuLoad.ToString("0"),
+                m.GpuTemp.ToString("0"),
+                m.RamPercent.ToString("0"),
+                m.RamUsedGb.ToString("0.0"),
+                Theme.Speed(m.NetUp),
+                Theme.Speed(m.NetDown));
+
+            _osd.Update(text);
+        }
+
+        public void SetOsd(bool on)
+        {
+            _settings.RtssOsd = on;
+            _settings.Save();
+            if (!on)
+            {
+                _osd?.Clear();
+                _osd?.Dispose();
+                _osd = null;
+            }
+            else
+            {
+                _ticks = 0;
             }
         }
 
@@ -310,6 +366,8 @@ namespace SysDeck.UI
             {
                 _tick?.Dispose();
                 _bubble?.Dispose();
+                _osd?.Dispose();
+                _stats?.Dispose();
             }
             base.Dispose(disposing);
         }

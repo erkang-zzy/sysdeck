@@ -13,6 +13,12 @@ namespace SysDeck.Core
         public bool ShowNetwork = true;
         public int StripWidth = 400;
 
+        public bool DesktopWidget;
+        public int WidgetX = -1;
+        public int WidgetY = -1;
+        public bool WidgetTopMost = true;
+        public bool RtssOsd = true;
+
         private static string Dir =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SysDeck");
 
@@ -42,6 +48,11 @@ namespace SysDeck.Core
                         case "threshold": if (int.TryParse(value, out var t)) s.AutoCleanThreshold = Math.Max(50, Math.Min(95, t)); break;
                         case "show_net": s.ShowNetwork = value == "1"; break;
                         case "width": if (int.TryParse(value, out var w)) s.StripWidth = Math.Max(280, Math.Min(720, w)); break;
+                        case "widget": s.DesktopWidget = value == "1"; break;
+                        case "widget_x": if (int.TryParse(value, out var wx)) s.WidgetX = wx; break;
+                        case "widget_y": if (int.TryParse(value, out var wy)) s.WidgetY = wy; break;
+                        case "widget_top": s.WidgetTopMost = value != "0"; break;
+                        case "rtss_osd": s.RtssOsd = value != "0"; break;
                     }
                 }
             }
@@ -64,6 +75,11 @@ namespace SysDeck.Core
                 sb.AppendLine("threshold=" + AutoCleanThreshold.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("show_net=" + (ShowNetwork ? "1" : "0"));
                 sb.AppendLine("width=" + StripWidth.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("widget=" + (DesktopWidget ? "1" : "0"));
+                sb.AppendLine("widget_x=" + WidgetX.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("widget_y=" + WidgetY.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("widget_top=" + (WidgetTopMost ? "1" : "0"));
+                sb.AppendLine("rtss_osd=" + (RtssOsd ? "1" : "0"));
                 File.WriteAllText(FilePath, sb.ToString(), Encoding.UTF8);
             }
             catch

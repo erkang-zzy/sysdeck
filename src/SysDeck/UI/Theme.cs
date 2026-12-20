@@ -38,6 +38,7 @@ namespace SysDeck.UI
         public static readonly Font Body = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Regular, GraphicsUnit.Point);
         public static readonly Font Label = new Font("Microsoft YaHei UI", 7.8f, FontStyle.Regular, GraphicsUnit.Point);
         public static readonly Font Value = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold, GraphicsUnit.Point);
+        public static readonly Font Metric = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold, GraphicsUnit.Point);
         public static readonly Font Small = new Font("Microsoft YaHei UI", 7.4f, FontStyle.Regular, GraphicsUnit.Point);
         public static readonly Font Button = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold, GraphicsUnit.Point);
 

@@ -5,13 +5,19 @@ using SysDeck.Core;
 
 namespace SysDeck.UI
 {
-    /// <summary>托盘入口：双击显示/隐藏，右键菜单清理与退出。</summary>
+    /// <summary>托盘入口：双击显示/隐藏任务栏条，右键菜单管理悬浮窗、清理与退出。</summary>
     internal sealed class TrayApp : IDisposable
     {
         private readonly NotifyIcon _icon;
+        private readonly Sampler _sampler;
+        private readonly AppSettings _settings;
+        private DesktopWidget _widget;
 
         public TrayApp(TaskbarStrip strip, Sampler sampler, AppSettings settings)
         {
+            _sampler = sampler;
+            _settings = settings;
+
             var menu = new ContextMenuStrip
             {
                 ShowImageMargin = false,
@@ -22,18 +28,34 @@ namespace SysDeck.UI
                 Renderer = new ToolStripProfessionalRenderer(new SoftMenuColors())
             };
 
-            var toggle = new ToolStripMenuItem("显示 / 隐藏");
+            var toggle = new ToolStripMenuItem("显示 / 隐藏任务栏条");
             toggle.Click += (s, e) => strip.ToggleVisible();
+
+            var widgetItem = new ToolStripMenuItem("桌面悬浮窗") { CheckOnClick = true, Checked = settings.DesktopWidget };
+            widgetItem.CheckedChanged += (s, e) => SetWidget(widgetItem.Checked, widgetItem);
+
+            var osdItem = new ToolStripMenuItem("游戏内 OSD") { CheckOnClick = true, Checked = settings.RtssOsd };
+            osdItem.CheckedChanged += (s, e) => strip.SetOsd(osdItem.Checked);
 
             var clean = new ToolStripMenuItem("一键清理");
             clean.Click += (s, e) => strip.RunClean(false);
+
+            var startupItem = new ToolStripMenuItem("开机自启") { CheckOnClick = true, Checked = AutoStartEnabled() };
+            startupItem.CheckedChanged += (s, e) => SetAutoStart(startupItem.Checked);
+
+            var about = new ToolStripMenuItem("SysDeck 0.1.0 · 暖砂") { Enabled = false };
 
             var quit = new ToolStripMenuItem("退出 SysDeck");
             quit.Click += (s, e) => strip.Quit();
 
             menu.Items.Add(toggle);
-            menu.Items.Add(clean);
+            menu.Items.Add(widgetItem);
+            menu.Items.Add(osdItem);
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(clean);
+            menu.Items.Add(startupItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(about);
             menu.Items.Add(quit);
 
             _icon = new NotifyIcon
@@ -45,6 +67,59 @@ namespace SysDeck.UI
             };
 
             _icon.DoubleClick += (s, e) => strip.ToggleVisible();
+
+            if (settings.DesktopWidget) SetWidget(true, widgetItem);
+        }
+
+        private void SetWidget(bool on, ToolStripMenuItem item)
+        {
+            _settings.DesktopWidget = on;
+            _settings.Save();
+
+            if (on)
+            {
+                if (_widget == null || _widget.IsDisposed)
+                {
+                    _widget = new DesktopWidget(_sampler, _settings);
+                    _widget.Closed += () =>
+                    {
+                        _settings.DesktopWidget = false;
+                        _settings.Save();
+                        if (!item.Checked) return;
+                        item.Checked = false;
+                    };
+                }
+                _widget.Show();
+                _widget.Activate();
+            }
+            else
+            {
+                _widget?.Hide();
+            }
+        }
+
+        private static bool AutoStartEnabled()
+        {
+            try
+            {
+                using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Run");
+                return key?.GetValue("SysDeck") != null;
+            }
+            catch { return false; }
+        }
+
+        private static void SetAutoStart(bool on)
+        {
+            try
+            {
+                using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Run");
+                if (key == null) return;
+                if (on) key.SetValue("SysDeck", "\"" + Application.ExecutablePath + "\"");
+                else key.DeleteValue("SysDeck", false);
+            }
+            catch { }
         }
 
         private static Icon BuildIcon()
@@ -53,7 +128,7 @@ namespace SysDeck.UI
             using var g = Graphics.FromImage(bmp);
             g.Clear(Color.Transparent);
             Theme.Prepare(g);
-            Theme.DrawMark(g, new RectangleF(2, 2, 28, 28), Color.FromArgb(46, 52, 64), Theme.Teal);
+            Theme.DrawMark(g, new RectangleF(2, 2, 28, 28), Color.FromArgb(54, 42, 32), Theme.Teal);
             return Icon.FromHandle(bmp.GetHicon());
         }
 
@@ -61,6 +136,7 @@ namespace SysDeck.UI
         {
             _icon.Visible = false;
             _icon.Dispose();
+            _widget?.Dispose();
         }
 
         private sealed class SoftMenuColors : ProfessionalColorTable
