@@ -9,6 +9,10 @@ namespace SysDeck.Core
     public sealed class HardwareMonitor : IDisposable
     {
         private readonly Computer _computer;
+
+        // 一次 Refresh 要 180ms 上下（走内核驱动遍历传感器），这活已经挪到后台读数线程；
+        // 详情页/设置页各自的定时器也可能顺手刷一次，两路撞上会把 LHM 内部状态搅乱，所以这里串起来。
+        private readonly object _gate = new object();
         private IHardware? _cpu;
         private IHardware? _gpu;
         private IHardware? _ram;
@@ -115,12 +119,23 @@ namespace SysDeck.Core
         /// <summary>按最小间隔节流刷新：多个窗口各自定时器时，不会一轮里把驱动读两遍。</summary>
         public bool RefreshIfDue(int minIntervalMs = 900)
         {
-            if (unchecked(Environment.TickCount - _lastRefreshAt) < minIntervalMs) return false;
-            Refresh();
-            return true;
+            lock (_gate)
+            {
+                if (unchecked(Environment.TickCount - _lastRefreshAt) < minIntervalMs) return false;
+                Refresh();
+                return true;
+            }
         }
 
         public void Refresh()
+        {
+            lock (_gate)
+            {
+                RefreshCore();
+            }
+        }
+
+        private void RefreshCore()
         {
             _lastRefreshAt = Environment.TickCount;
 
@@ -267,9 +282,12 @@ namespace SysDeck.Core
 
         public void Dispose()
         {
-            try { _computer.Close(); }
-            catch (AccessViolationException) { /* 驱动在退出瞬间被卸载，忽略 */ }
-            catch { /* 关闭失败不影响退出 */ }
+            lock (_gate)
+            {
+                try { _computer.Close(); }
+                catch (AccessViolationException) { /* 驱动在退出瞬间被卸载，忽略 */ }
+                catch { /* 关闭失败不影响退出 */ }
+            }
         }
     }
 }

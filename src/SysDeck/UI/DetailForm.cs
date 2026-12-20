@@ -70,8 +70,9 @@ namespace SysDeck.UI
 
             try
             {
-                // 主窗的采样定时器也在刷同一个传感器，这里按最小间隔节流，别一轮读两遍
-                _monitor.RefreshIfDue(900);
+                // 驱动读数由主窗那条后台读数线程统一刷（一次 180ms）。
+                // 这里以前自己 RefreshIfDue，等于把 180ms 又搬回 UI 线程：详情页开着时
+                // 鼠标滑过窗口也是"每秒卡一下"。这里只取最新值，不再碰驱动。
                 _cpu[_cursor] = _monitor.CpuLoad;
                 if (!_monitor.GpuStale) _gpu[_cursor] = _monitor.GpuLoad;
                 _ram[_cursor] = _monitor.RamLoadPct;

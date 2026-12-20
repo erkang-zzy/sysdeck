@@ -187,7 +187,7 @@ namespace SysDeck.UI
             Relayout();
 
             _refresh = new Timer { Interval = 900 };
-            _refresh.Tick += (_, _) => { if (Alive) Render(); };
+            _refresh.Tick += (_, _) => Core.Probe.Run("PanelRefresh", () => { if (Alive) Render(); });
 
             // 鼠标离开面板一会儿就自己收；正在拖滑条、或者刚点了检查更新时不收
             _watch = new Timer { Interval = 40 };

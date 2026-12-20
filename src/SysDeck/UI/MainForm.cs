@@ -54,7 +54,12 @@ namespace SysDeck.UI{
         private static readonly Color CpuColor = Color.FromArgb(34, 142, 205);
          private static readonly Color RamColor = Color.FromArgb(214, 82, 132);
          private static readonly Color GpuColor = Color.FromArgb(122, 98, 180);
-         private HardwareMonitor? _monitor;
+         private volatile HardwareMonitor? _monitor;
+         // 读数线程：驱动刷新一次 180ms 上下、网卡统计一次 13ms，这些放 UI 线程就是
+         // "鼠标在菜单上滑，每隔固定时间卡一下"。重活全部挪到这条后台线程，界面只取结果画图。
+         private Thread? _readerThread;
+         private volatile bool _readerStop = true;
+         private readonly object _monitorGate = new object();
          private float _scaleBase = 1f;
          /// <summary>主页面自己画深色底板（和小长条、详情面板同一套），不用基类那层白霜玻璃。</summary>
          protected override bool DrawPlate => true;
@@ -142,24 +147,24 @@ namespace SysDeck.UI{
                  Interval = ClampInterval(_settings.SampleIntervalMs) 
             }
             ;
-             _timer.Tick += (_, _) => Sample();
+             _timer.Tick += (_, _) => Core.Probe.Run("Sample", Sample);
              _warmTimer = new System.Windows.Forms.Timer {
                  Interval = 500 
             }
             ;
-             _warmTimer.Tick += (_, _) => SampleFast();
+             _warmTimer.Tick += (_, _) => Core.Probe.Run("SampleFast", SampleFast);
              _topWatch = new System.Windows.Forms.Timer {
                  Interval = 800 
             }
             ;
-             _topWatch.Tick += (_, _) => ReinforceTopMost();
+             _topWatch.Tick += (_, _) => Core.Probe.Run("ReinforceTopMost", ReinforceTopMost);
              _topWatch.Start();
              // 截图遮罩检测：200ms 探一次，遮罩压着长条时停掉置顶重申（不让 800ms 那一推跳到遮罩上打断框选），遮罩消失自动恢复
              _captureWatch = new System.Windows.Forms.Timer {
                  Interval = 200 
             }
             ;
-             _captureWatch.Tick += (_, _) => CheckCaptureOverlay();
+             _captureWatch.Tick += (_, _) => Core.Probe.Run("CaptureOverlay", CheckCaptureOverlay);
              _captureWatch.Start();
              Load += (_, _) => {
                  _scaleBase = Math.Max(DeviceDpi, Num.WindowDpi(Handle)) / 96f;
@@ -176,6 +181,8 @@ namespace SysDeck.UI{
                  // 从球展开后点到别处能收回去                
                 _timer.Start();
                  _warmTimer.Start();
+                 // 驱动 / 网卡的重活从这一拍起交给后台读数线程
+                 StartReads();
              _game.Start();
                  // 传感器还没好之前先用快速读数撑住画面                
                 Updater.EnsureServer();
@@ -198,7 +205,7 @@ namespace SysDeck.UI{
                     }
                      try {
                          BeginInvoke(new Action(() => {
-                             if (!Alive) return; _monitor = monitor; _status = status; _warmTimer.Stop(); Sample(); 
+                             if (!Alive) return; lock (_monitorGate) _monitor = monitor; _status = status; _warmTimer.Stop(); Sample(); 
                         }
                         ));
                          
@@ -275,7 +282,7 @@ namespace SysDeck.UI{
                  _trayMenu.Dispose();
                  trayIcon?.Dispose();
              _game.Dispose();
-                 _monitor?.Dispose();
+                 StopReads();   // 停读数线程 + 释放传感器（顺序不能反）
                  _fps.Dispose();
                  _latency.Dispose();
                  _fTitle.Dispose();
@@ -774,16 +781,14 @@ namespace SysDeck.UI{
          }
          // ---------- 采样 ----------        
         private void Sample() {
-             _network.Refresh();
-             _disk = DiskInfo.SystemDrive();
-             _fps.Refresh();
+             Core.Probe.Run("Sample/磁盘", () => _disk = DiskInfo.SystemDrive());
+             Core.Probe.Run("Sample/FPS", () => _fps.Refresh());
              // 桌面美化类软件（如 360 桌面）会用全屏透明层压住其它窗口，这里定期把置顶重新抬一次            
             if (++_tick % 15 == 0) EnsureOnTop();
              TrimSelfIfDue();
              TryAutoClean();
              if (_monitor != null) {
                  try {
-                     _monitor.Refresh();
                      _tray.Text = $"CPU {_monitor.CpuLoad:0}% {_monitor.CpuTemp:0}°C\r\n内存 {_monitor.RamLoadPct:0}%";
                      
                 } catch (Exception ex) {
@@ -796,23 +801,71 @@ namespace SysDeck.UI{
                  IsDisposed: false 
             }
              ball) ball.UpdateStats((int)Math.Round(CpuPercent), (int)Math.Round(CpuTemp), RamPercent);
-             RefreshMiniItems();
-             Render();
+             Core.Probe.Run("Sample/小长条", RefreshMiniItems);
+             Core.Probe.Run("Sample/主窗重绘", Render);
              
         }
          /// <summary>传感器就绪前的快速刷新：只跑不依赖驱动的读数，让数字立刻有值。</summary>
          private void SampleFast() {
-             _network.Refresh();
-             _disk = DiskInfo.SystemDrive();
-             _fps.Refresh();
+             Core.Probe.Run("Fast/磁盘", () => _disk = DiskInfo.SystemDrive());
+             Core.Probe.Run("Fast/FPS", () => _fps.Refresh());
              if (_ball is {
                  IsDisposed: false 
             }
              ball) ball.UpdateStats((int)Math.Round(CpuPercent), (int)Math.Round(CpuTemp), RamPercent);
-             RefreshMiniItems();
-             Render();
+             Core.Probe.Run("Fast/小长条", RefreshMiniItems);
+             Core.Probe.Run("Fast/主窗重绘", Render);
              
         }
+
+        // ---------- 后台读数线程 ----------
+        /// <summary>
+        /// 驱动读数（LHM 一次约 180ms）和网卡统计（一次约 13ms）是这条链路的两个"卡点"：
+        /// 放在 UI 线程的定时器里，就是"鼠标在菜单上滑，每隔固定时间卡一下"。
+        /// 现在它们全在这一条后台线程上跑，界面线程和菜单线程只读结果、只画图。
+        /// </summary>
+        private void StartReads()
+        {
+            if (_readerThread != null) return;
+            _readerStop = false;
+            _readerThread = new Thread(ReadLoop) { IsBackground = true, Name = "SysDeck.Reads" };
+            _readerThread.Start();
+        }
+
+        private void ReadLoop()
+        {
+            while (!_readerStop)
+            {
+                try
+                {
+                    var monitor = _monitor;
+                    if (monitor != null) monitor.Refresh();   // 内部自带锁，和详情页的定时刷新串行
+                    if (_readerStop) break;
+                    _network.Refresh();
+                }
+                catch
+                {
+                    // 读数线程不能因为一次驱动异常就退出
+                }
+
+                var wait = Math.Max(200, _settings.SampleIntervalMs);
+                for (var slept = 0; slept < wait && !_readerStop; slept += 50) Thread.Sleep(50);
+            }
+        }
+
+        /// <summary>退出前收工：先停线程再释放传感器，免得驱动在 Refresh 中途被 Close。</summary>
+        private void StopReads()
+        {
+            _readerStop = true;
+            try { _readerThread?.Join(800); } catch { }
+            _readerThread = null;
+            lock (_monitorGate)
+            {
+                _monitor?.Dispose();
+                _monitor = null;
+            }
+        }
+
          /// <summary>把小长条要显示的几段文字推过去，只跟设置里的勾选项走。</summary>
          private void RefreshMiniItems() {
              if (_mini is not {
@@ -1413,7 +1466,7 @@ namespace SysDeck.UI{
                  Interval = 40 
             }
             ;
-             _clickPoll.Tick += (_, _) => PollMouseButtons();
+             _clickPoll.Tick += (_, _) => Core.Probe.Run("PollMouse", PollMouseButtons);
              _clickPoll.Start();
              
         }
@@ -1796,7 +1849,7 @@ namespace SysDeck.UI{
              _memoryForm?.Close();
              _cacheForm?.Close();
              _tray.Visible = false;
-             _monitor?.Dispose();
+             StopReads();
              Application.Exit();
              
         }

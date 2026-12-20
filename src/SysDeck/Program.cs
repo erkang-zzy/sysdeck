@@ -135,6 +135,13 @@ namespace SysDeck
                 return;
             }
 
+            if (args.Length > 1 && args[0] == "--stalltest")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("stalltest", args[1], d => { RunStallTest(d); return 0; }));
+                return;
+            }
+
             if (args.Length > 1 && args[0] == "--balltest")
             {
                 if (!RequireTempDir(args[1])) return;
@@ -1218,6 +1225,98 @@ namespace SysDeck
         }
 
 
+
+        /// <summary>
+        /// 复现"鼠标在二级菜单上滑来滑去，每隔固定时间卡一下"：
+        /// 把菜单拉开、把三级也展开，然后给下拉窗直接投递鼠标移动消息（不动用户的真实光标），
+        /// 来回划 10 秒。期间 Probe 开着，凡是耗时超过阈值的 UI 定时回调都会写进 ui.log，
+        /// 最后把这一段时间新增的 [probe] 行抓出来，按标签和间隔归拢。
+        /// </summary>
+        private static void RunStallTest(string dir)
+        {
+            AppInit.Init();
+            MainForm.TestMode = true;
+            Core.Probe.On = true;
+            Core.Probe.Limit = 8;
+
+            using var main = new MainForm(true);
+            main.ShowInTaskbar = false;
+            main.Location = new Point(-3000, -3000);
+            main.Show();
+            MenuPump(80);   // 等启动那波预热、首次采样跑完
+
+            var diag = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SysDeck", "ui.log");
+            var from = File.Exists(diag) ? new FileInfo(diag).Length : 0;
+
+            var menu = main.TrayMenu;
+            menu.Show(new Point(300, 220));
+            MenuPump(20);
+            var tb = menu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(it => it.Text.Contains("任务栏"));
+            tb?.ShowDropDown();
+            MenuPump(20);
+            var sub = tb?.DropDownItems.OfType<ToolStripMenuItem>().FirstOrDefault(it => it.Text.Contains("在桌面"));
+            sub?.ShowDropDown();
+            MenuPump(20);
+
+            var sw = Stopwatch.StartNew();
+            var moved = 0;
+            while (sw.ElapsedMilliseconds < 10000)
+            {
+                // 在两个下拉窗上轮流投递 WM_MOUSEMOVE：y 逐项往下走，模拟鼠标在条目上滑动
+                moved += HoverSweep(tb?.DropDown, sw.ElapsedMilliseconds);
+                moved += HoverSweep(sub?.DropDown, sw.ElapsedMilliseconds + 400);
+                Application.DoEvents();
+                Thread.Sleep(16);
+            }
+
+            menu.Close();
+            MenuPump(20);
+
+            var lines = new System.Collections.Generic.List<string>();
+            try
+            {
+                using var fs = new FileStream(diag, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                fs.Seek(Math.Min(from, fs.Length), SeekOrigin.Begin);
+                using var reader = new StreamReader(fs, System.Text.Encoding.UTF8);
+                string? line;
+                while ((line = reader.ReadLine()) != null)
+                    if (line.Contains("[probe]")) lines.Add(line.Trim());
+            }
+            catch (Exception ex)
+            {
+                lines.Add("读日志失败：" + ex.Message);
+            }
+
+            // 按标签归拢：出现次数 + 每次耗时，间隔靠日志时间戳看
+            var summary = lines
+                .GroupBy(l => l.Substring(l.IndexOf("[probe]", StringComparison.Ordinal) + 8).Split(' ')[0])
+                .Select(g => g.Key + "：" + g.Count() + " 次，" + string.Join(" / ", g.Select(x => x.Split(' ').Last())));
+
+            File.WriteAllText(Path.Combine(dir, "stall.log"),
+                "投递鼠标移动 " + moved + " 次，划了 10 秒\r\n" +
+                "阈值 " + Core.Probe.Limit + "ms，命中 " + lines.Count + " 条\r\n\r\n" +
+                string.Join("\r\n", summary) + "\r\n\r\n---- 原始 ----\r\n" + string.Join("\r\n", lines));
+        }
+
+        /// <summary>给下拉窗投一个鼠标移动消息：y 按时间往下扫，来回覆盖各条目。</summary>
+        private static int HoverSweep(ToolStripDropDown? drop, long ms)
+        {
+            if (drop == null || !drop.Visible || !drop.IsHandleCreated) return 0;
+            var size = drop.ClientSize;
+            if (size.Width <= 0 || size.Height <= 0) return 0;
+
+            var step = (int)(ms / 120 % 12);
+            var y = 4 + step * Math.Max(1, (size.Height - 8) / 12);
+            var x = size.Width / 2;
+            PostMsg(drop.Handle, WmMouseMove, IntPtr.Zero, (IntPtr)((y << 16) | (x & 0xFFFF)));
+            return 1;
+        }
+
+        private const int WmMouseMove = 0x0200;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "PostMessageW")]
+        private static extern bool PostMsg(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
         private static string SettingsProbe()
         {

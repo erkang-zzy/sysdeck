@@ -198,7 +198,7 @@ namespace SysDeck.UI
 
             // 鼠标离开就收起：不能靠 MouseLeave（快速划过会误判），用定时器看真实光标位置
             _hoverWatch = new Timer { Interval = 80 };
-            _hoverWatch.Tick += (_, _) => WatchHover();
+            _hoverWatch.Tick += (_, _) => Core.Probe.Run("WatchHover", WatchHover);
 
             ApplyPinState();
         }
