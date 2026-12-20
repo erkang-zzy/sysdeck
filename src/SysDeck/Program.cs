@@ -886,14 +886,27 @@ namespace SysDeck
             AppInit.Init();
             MainForm.TestMode = !live;   // live=true 就是正常模式（小长条、任务栏外观全都真跑）
 
-            using var main = live ? new MainForm() : new MainForm(true);
-            main.ShowInTaskbar = false;
-            main.Show();
-            for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            UI.MainForm? main = null;
+            try
+            {
+                main = live ? new MainForm() : new MainForm(true);
+                main.ShowInTaskbar = false;
+                main.Show();
+                for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
 
-            main.ShowSettingsPanel();
-            for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                main.ShowSettingsPanel();
+                for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            }
+            catch (Exception ex)
+            {
+                // live 模式下出事就把原因写出来，不然只有"没日志"这一个现象
+                File.WriteAllText(Path.Combine(dir, "hittest.log"), "启动/开面板抛了：" + ex + "\r\n");
+                try { main?.Dispose(); } catch { }
+                return 1;
+            }
 
+            using (main)
+            {
             var panel = FindFormOfType<UI.IslandPanel>();
             if (panel == null)
             {
@@ -955,6 +968,8 @@ namespace SysDeck
             // 放至托盘：点了应该收成球，再把球点回来
             if (live)
             {
+                try
+                {
                 var tray = (RectangleF)cellRect.Invoke(null, new object[] { 2 })!;
                 var trayScreen = new Point(
                     panel.Bounds.Left + (int)((tray.X + tray.Width / 2f) * s),
@@ -971,10 +986,37 @@ namespace SysDeck
                     for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
                     log.AppendLine("球已收回：" + !ball.Visible);
                 }
+                }
+                catch (Exception ex) { log.AppendLine("放至托盘那一步抛了：" + ex.GetType().Name); }
+            }
+
+            // 任务栏四格：先问 HitTest 认成什么，再真点一遍看档位有没有跟着走（跑完全部还原）
+            var tbRect = t.GetMethod("TbSegRect", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            if (tbRect != null)
+            {
+                var keepMode = main.Settings.TaskbarGlassMode;
+                var keepOn = main.Settings.TaskbarEnabled;
+                for (var i = 0; i < 4; i++)
+                {
+                    var r = (RectangleF)tbRect.Invoke(null, new object[] { i })!;
+                    var logical = new Point((int)(r.X + r.Width / 2f), (int)(r.Y + r.Height / 2f));
+                    var client = new Point((int)(logical.X * s), (int)(logical.Y * s));
+                    var hit = (int)hitTest!.Invoke(panel, new object[] { client })!;
+                    var screenPt = new Point(panel.Bounds.Left + client.X, panel.Bounds.Top + client.Y);
+                    var wasMode = main.Settings.TaskbarGlassMode;
+                    MouseClickAt(screenPt.X, screenPt.Y, 60);
+                    for (var k = 0; k < 20; k++) { Application.DoEvents(); Thread.Sleep(10); }
+                    log.AppendLine($"任务栏{i} 逻辑点 {logical} 格子 {r} → hit={hit} 点击后档位 {wasMode} → {main.Settings.TaskbarGlassMode} 开={main.Settings.TaskbarEnabled} 谁在顶上={WhoIsAt(screenPt, panel.Handle)}");
+                }
+
+                main.Settings.TaskbarGlassMode = keepMode;
+                main.Settings.TaskbarEnabled = keepOn;
+                main.Settings.Save();
             }
 
             File.WriteAllText(Path.Combine(dir, "hittest.log"), log.ToString());
             panel.Close();
+            }
             return 0;
         }
 

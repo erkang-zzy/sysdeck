@@ -260,6 +260,12 @@ class TapSite : public IObjectWithSite, public IVisualTreeServiceCallback2
         const bool isFillName = name && (lstrcmpW(name, L"BackgroundFill") == 0 ||
                                          lstrcmpW(name, L"BackgroundStroke") == 0);
         const bool isBg = type && lstrcmpW(type, L"Taskbar.TaskbarBackground") == 0;
+        // 任务栏里不止一个 Taskbar.TaskbarBackground：除了真正的任务栏底(BackgroundControl)，
+        // 鼠标划过任务栏条目时还会冒出一个 HoverFlyoutBackgroundControl（悬停预览层的底），
+        // 它下面同样有一个叫 BackgroundFill 的矩形。以前不分青红皂白地"最后一个 BackgroundFill 就是任务栏"，
+        // 于是用户一旦把鼠标滑过任务栏，我们就改成去刷那张预览窗的矩形——
+        // 之后每次换档都打在没人看的地方：hr 全 0、日志全是"应用成功"，屏幕上却一动不动。
+        const bool isFlyoutBg = isBg && name && lstrcmpiW(name, L"HoverFlyoutBackgroundControl") == 0;
         // 只留关键节点的日志，整棵树全打会把日志刷爆
         if (isBg || isFillName)
             Log(L"tree[%d] h=%08X%08X parent=%08X%08X type=%s name=%s",
@@ -267,8 +273,26 @@ class TapSite : public IObjectWithSite, public IVisualTreeServiceCallback2
                 (unsigned)(element.Handle >> 32), (unsigned)element.Handle,
                 (unsigned)(relation.Parent >> 32), (unsigned)relation.Parent, type, name);
 
-        if (isBg && !_bgApplied)
+        // 悬停预览层的底：只记下它的句柄，之后凡是挂在它下面的矩形一律不认
+        if (isFlyoutBg)
         {
+            RememberFlyoutBg(element.Handle);
+            return S_OK;
+        }
+
+        if (isBg && element.Handle != _bgHandle)
+        {
+            if (_bgHandle)
+            {
+                // 任务栏重建（explorer 重载、切分辨率、换缩放）：旧树上的句柄和矩形对象全作废，
+                // 不清掉的话会一直对着已经不在屏幕上的旧节点刷档位
+                _bgGrid = 0;
+                _fillHandle = 0;
+                _strokeHandle = 0;
+                if (_fillShape) { ((IUnknown*)_fillShape)->Release(); _fillShape = nullptr; }
+                if (_strokeShape) { ((IUnknown*)_strokeShape)->Release(); _strokeShape = nullptr; }
+                Log(L"任务栏背景换了新节点，旧的模板根与矩形作废");
+            }
             _bgHandle = element.Handle;
             _bgApplied = TRUE;
             // 把 TaskbarBackground 这个对象也留住：它的 Background 才是系统原生刷子，
@@ -287,15 +311,49 @@ class TapSite : public IObjectWithSite, public IVisualTreeServiceCallback2
 
         // TaskbarBackground 下面是 Grid(模板根) -> Rectangle BackgroundFill / BackgroundStroke。
         // 注意树是自上而下推的，但子节点可能比父 Grid 先到，所以不强制先有 _bgGrid。
-        if (_bgHandle && !_bgGrid && relation.Parent == _bgHandle &&
-            type && lstrcmpW(type, L"Windows.UI.Xaml.Controls.Grid") == 0)
+        if (type && lstrcmpW(type, L"Windows.UI.Xaml.Controls.Grid") == 0 && IsFlyoutBg(relation.Parent))
+        {
+            for (int i = 0; i < FlyoutSlots; i++)
+            {
+                if (_flyoutGrid[i] == element.Handle) return S_OK;
+                if (_flyoutGrid[i] == 0)
+                {
+                    _flyoutGrid[i] = element.Handle;
+                    Log(L"记住悬停层的模板根 Grid h=%08X%08X（这里的 BackgroundFill 不认）",
+                        (unsigned)(element.Handle >> 32), (unsigned)element.Handle);
+                    return S_OK;
+                }
+            }
+            return S_OK;
+        }
+        if (_bgHandle && relation.Parent == _bgHandle &&
+            type && lstrcmpW(type, L"Windows.UI.Xaml.Controls.Grid") == 0 &&
+            element.Handle != _bgGrid)
         {
             _bgGrid = element.Handle;
             Log(L"记住背景模板根 Grid h=%08X%08X", (unsigned)(_bgGrid >> 32), (unsigned)_bgGrid);
         }
         if (isFillName && type && lstrcmpW(type, L"Windows.UI.Xaml.Shapes.Rectangle") == 0)
         {
-            if (!_bgGrid) _bgGrid = relation.Parent;   // 子节点先到也不影响
+            // 只认挂在任务栏底下面那个 Grid 的矩形；悬停预览层、其它浮层的同名矩形一律跳过
+            if (IsFlyoutGrid(relation.Parent))
+            {
+                Log(L"跳过悬停层里的 %s h=%08X%08X", name,
+                    (unsigned)(element.Handle >> 32), (unsigned)element.Handle);
+                return S_OK;
+            }
+            if (!_bgGrid && relation.Parent)
+            {
+                _bgGrid = relation.Parent;   // 子节点先到也不影响；之后凡是不挂这个 Grid 的都不认
+                Log(L"从矩形反推出背景模板根 Grid h=%08X%08X", (unsigned)(_bgGrid >> 32), (unsigned)_bgGrid);
+            }
+            if (_bgGrid && relation.Parent != _bgGrid)
+            {
+                Log(L"跳过别的背景里的 %s h=%08X%08X（父=%08X%08X 不是任务栏网格）", name,
+                    (unsigned)(element.Handle >> 32), (unsigned)element.Handle,
+                    (unsigned)(relation.Parent >> 32), (unsigned)relation.Parent);
+                return S_OK;
+            }
             const bool isFill = lstrcmpW(name, L"BackgroundFill") == 0;
             if (isFill) _fillHandle = element.Handle;
             else _strokeHandle = element.Handle;
@@ -662,6 +720,39 @@ private:
     IXamlDiagnostics* _diag;
     IVisualTreeService* _service;
     volatile LONG _logged;
+
+    // 悬停预览层（HoverFlyoutBackgroundControl）的底和它的模板根 Grid：
+    // 只有几个槽，记满就丢最老的——目的只是别把它的 BackgroundFill 当成任务栏矩形。
+    static const int FlyoutSlots = 6;
+    InstanceHandle _flyoutBg[FlyoutSlots] = {};
+    InstanceHandle _flyoutGrid[FlyoutSlots] = {};
+    int _flyoutNext = 0;
+
+    void RememberFlyoutBg(InstanceHandle h)
+    {
+        if (!h) return;
+        for (int i = 0; i < FlyoutSlots; i++)
+            if (_flyoutBg[i] == h) return;
+        _flyoutBg[_flyoutNext] = h;
+        _flyoutNext = (_flyoutNext + 1) % FlyoutSlots;
+    }
+
+    bool IsFlyoutBg(InstanceHandle h) const
+    {
+        if (!h) return false;
+        for (int i = 0; i < FlyoutSlots; i++)
+            if (_flyoutBg[i] == h) return true;
+        return false;
+    }
+
+    bool IsFlyoutGrid(InstanceHandle h) const
+    {
+        if (!h) return false;
+        for (int i = 0; i < FlyoutSlots; i++)
+            if (_flyoutGrid[i] && _flyoutGrid[i] == h) return true;
+        return false;
+    }
+
     InstanceHandle _bgHandle = 0;
     InstanceHandle _bgGrid = 0;
     BOOL _bgApplied = FALSE;
