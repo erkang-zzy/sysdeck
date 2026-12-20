@@ -65,6 +65,8 @@ powershell -File src\SysDeckTap\build.ps1
 
 配置在 `%APPDATA%\SysDeck\settings.json`。改过界面后跑一次 `SysDeck.exe --selftest`，或用 `SysDeck.exe --snapshot %TEMP%\snap` 导出一组界面图与几何数据核对。
 
+发版流程（改版本号 → 自查 → 编译 → 打包 → 打标签 → 建 Release）见 [docs/发版流程.md](docs/发版流程.md)。
+
 ## 已知限制
 
 - 风扇转速：本机联想 LNVNB161216 没有 SuperIO、EC 也不暴露，界面固定显示 `--`，换开放 SuperIO 的机器才有数
