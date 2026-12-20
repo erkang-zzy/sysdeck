@@ -76,6 +76,12 @@ namespace SysDeck
                 return;
             }
 
+            if (args.Length > 0 && args[0] == "--gametest")
+            {
+                RunGameTest();
+                return;
+            }
+
             if (args.Length > 0 && args[0] == "--memopen")
             {
                 RunMemOpen();
@@ -707,6 +713,29 @@ namespace SysDeck
 
             File.WriteAllText(Path.Combine(directory, "updatetest.log"), log.ToString(),
                 new System.Text.UTF8Encoding(false));
+        }
+        /// <summary>
+        /// 游戏判定诊断：每秒判一次，连判 8 次，把前台进程/类名/样式位/覆盖比例/结论写进 %TEMP%\sysdeck-gametest.txt。
+        /// 用来核对"桌面助手开着时会不会被误判成游戏"——对着它开一次、关一次就能看出差别。
+        /// </summary>
+        private static void RunGameTest()
+        {
+            var watcher = new Core.GameWatcher();
+            var log = new System.Text.StringBuilder();
+
+            for (var i = 0; i < 8; i++)
+            {
+                watcher.SampleNow();
+                log.AppendLine($"--- {DateTime.Now:HH:mm:ss} ---");
+                log.Append(watcher.Describe());
+                if (i < 7) System.Threading.Thread.Sleep(1000);
+            }
+
+            watcher.Dispose();
+
+            var path = Path.Combine(Path.GetTempPath(), "sysdeck-gametest.txt");
+            File.WriteAllText(path, log.ToString(), new System.Text.UTF8Encoding(false));
+            Console.WriteLine(path);
         }
         private static void RunHwSplit()
         {

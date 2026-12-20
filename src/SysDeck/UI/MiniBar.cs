@@ -490,12 +490,14 @@ namespace SysDeck.UI
         {
             var g = MeasureGraphics;
             var text = 0f;
+            var rows = OsdRowIndices();
 
-            foreach (var i in OsdRowIndices())
+            foreach (var i in rows)
             {
                 var extra = ExtraSample(i);
-                var row = Measure(g, _items[i]) +
-                          (extra.Length > 0 ? ExtraGap + Measure(g, extra, _fTemp) : 0f);
+                var mainW = Math.Max(Measure(g, _items[i]),
+                                     Measure(g, i < _templates.Length ? _templates[i] : _items[i]));
+                var row = mainW + (extra.Length > 0 ? ExtraGap + Measure(g, extra, _fTemp) : 0f);
                 text = Math.Max(text, row);
             }
 
@@ -528,15 +530,18 @@ namespace SysDeck.UI
                 var extra = ExtraText(i);
                 var extraSample = ExtraSample(i);
 
-                TextOut(g, _items[i], _fText, textColor,
-                    new RectangleF(left, y, right - left, OsdRowLogical), ContentAlignment.MiddleLeft);
+                // 温度紧跟在数值后面（不再推到右边），宽度按模板算，60°→100° 不会让后面的字乱跑
+                var mainW = Math.Max(Measure(g, _items[i]),
+                                     Measure(g, i < _templates.Length ? _templates[i] : _items[i]));
 
-                // 温度贴着右边，宽度按模板算，60°→100° 不会把这一行推来推去
-                if (extraSample.Length > 0 && extra.Length > 0)
+                TextOut(g, _items[i], _fText, textColor,
+                    new RectangleF(left, y, Math.Max(mainW, 1f), OsdRowLogical), ContentAlignment.MiddleLeft);
+
+                if (extra.Length > 0 && extraSample.Length > 0)
                 {
                     var tempW = Math.Max(Measure(g, extra, _fTemp), Measure(g, extraSample, _fTemp));
                     TextOut(g, extra, _fTemp, Color.FromArgb(Math.Min(255, textA + 4), 250, 214, 152),
-                        new RectangleF(right - tempW, y, tempW, OsdRowLogical), ContentAlignment.MiddleRight);
+                        new RectangleF(left + mainW + ExtraGap, y, tempW + 4f, OsdRowLogical), ContentAlignment.MiddleLeft);
                 }
 
                 y += OsdRowLogical;
@@ -544,6 +549,7 @@ namespace SysDeck.UI
 
             DrawRocketButton(g, w, h, k, textA);
         }
+
         private float DesiredWidth()
         {
             var g = MeasureGraphics;
