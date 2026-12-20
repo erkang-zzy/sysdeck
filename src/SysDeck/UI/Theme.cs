@@ -1,155 +1,207 @@
-using System;
+﻿using System;
 using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Text;
 
 namespace SysDeck.UI
 {
-    /// <summary>
-    /// SysDeck 的视觉基调：照抄 SysPilot 的「暖砂」配色——米色磨砂纸底 + 陶土橙强调。
-    /// 干净、明亮、克制，成年人那种可爱：细线、小圆角、低饱和暖色点缀。
-    /// </summary>
+    /// <summary>界面主题：A 白色毛玻璃（默认）、B 暗夜琥珀、C 暖砂陶土。</summary>
+    internal enum ThemeKind
+    {
+        Frost = 0,
+        Night = 1,
+        Sand = 2
+    }
+
+    /// <summary>一套主题要用到的全部颜色，主页面和详情面板共用一份。</summary>
+    internal sealed class Palette
+    {
+        public bool Light;                  // 浅底 → 深字
+        public Color PlateTop;              // 玻璃底：上
+        public Color PlateBottom;           // 玻璃底：下
+        public int Sheen;                   // 顶部那层反光的 alpha
+        public bool DarkEdge;               // 四周压深色框（浅底玻璃才需要）
+        public Color Edge;                  // 深色框的颜色
+
+        public Color TextStrong;            // 标题
+        public Color TextBody;              // 正文
+        public Color TextMuted;             // 次要信息
+        public Color TextFaint;             // 版本号这类最淡的字
+        public Color Hint;                  // 右上角那行小提示
+        public Color CellText;              // 格子里的文字
+        public Color CellIcon;              // 格子里的图标
+
+        public int CellIdle;                // 格子底色（白 alpha）
+        public int CellHover;
+        public int CellPress;
+        public int LineIdle;                // 格子描边（白 alpha）
+        public int LineHover;
+
+        public Color Accent;                // 选中态强调色（分段、开关、滑条、勾选框）
+        public Color AccentText;            // 强调色上的字
+        public Color Track;                 // 滑条底槽
+        public Color SwitchOff;             // 开关关闭时的底色
+        public Color Success;               // "加速完成"的绿勾
+        public Color Temp;                  // 温度这类暖色附注
+
+        public Color Cpu, Ram, Gpu;         // 三个环的强调色
+        public Color RingTrack;             // 圆环轨道
+        public Color RingText;              // 环心百分比
+
+        public Color Divider;               // 分隔线（带 alpha）
+        public Color ChipText;              // 勾选项文字
+    }
+
+    /// <summary>当前主题 + 切换通知。切主题只改这里，主页面和面板跟着重画。</summary>
     internal static class Theme
     {
-        // 底色：米色纸感（源自 SysPilot Sand：252,248,241 → 238,228,213）
-        public static readonly Color Canvas = Color.FromArgb(252, 248, 241);
-        public static readonly Color CanvasWarm = Color.FromArgb(248, 241, 230);
-        public static readonly Color CanvasDeep = Color.FromArgb(238, 228, 213);
-        public static readonly Color Surface = Color.FromArgb(246, 238, 226);
-        public static readonly Color SurfaceHover = Color.FromArgb(241, 230, 214);
+        public static ThemeKind Kind { get; private set; } = ThemeKind.Frost;
 
-        // 文字
-        public static readonly Color Ink = Color.FromArgb(54, 42, 32);
-        public static readonly Color Sub = Color.FromArgb(104, 86, 68);
-        public static readonly Color Faint = Color.FromArgb(140, 120, 98);
-        public static readonly Color Line = Color.FromArgb(228, 214, 195);
+        public static Palette P { get; private set; } = Frost();
 
-        // 点缀：陶土橙为主，配 CPU 橙 / RAM 玫红 / GPU 紫
-        public static readonly Color Blue = Color.FromArgb(198, 116, 74);
-        public static readonly Color BlueSoft = Color.FromArgb(244, 231, 216);
-        public static readonly Color Teal = Color.FromArgb(46, 130, 96);
-        public static readonly Color Amber = Color.FromArgb(168, 96, 56);
-        public static readonly Color Rose = Color.FromArgb(190, 86, 100);
-        public static readonly Color Violet = Color.FromArgb(126, 106, 158);
-        public static readonly Color White = Color.White;
+        /// <summary>主题变了：各个窗口听过就重画。</summary>
+        public static event Action? Changed;
 
-        public static readonly Font Display = new Font("Microsoft YaHei UI Light", 20f, FontStyle.Regular, GraphicsUnit.Point);
-        public static readonly Font Title = new Font("Microsoft YaHei UI", 11.5f, FontStyle.Bold, GraphicsUnit.Point);
-        public static readonly Font Body = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Regular, GraphicsUnit.Point);
-        public static readonly Font Label = new Font("Microsoft YaHei UI", 7.8f, FontStyle.Regular, GraphicsUnit.Point);
-        public static readonly Font Value = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold, GraphicsUnit.Point);
-        public static readonly Font Metric = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold, GraphicsUnit.Point);
-        public static readonly Font Small = new Font("Microsoft YaHei UI", 7.4f, FontStyle.Regular, GraphicsUnit.Point);
-        public static readonly Font Button = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold, GraphicsUnit.Point);
-
-        public static GraphicsPath Round(Rectangle rect, int radius)
+        public static string NameOf(ThemeKind kind) => kind switch
         {
-            var path = new GraphicsPath();
-            var d = radius * 2;
-            if (d > rect.Width) d = rect.Width;
-            if (d > rect.Height) d = rect.Height;
+            ThemeKind.Night => "暗夜",
+            ThemeKind.Sand => "暖砂",
+            _ => "毛玻璃"
+        };
 
-            path.AddArc(rect.X, rect.Y, d, d, 180, 90);
-            path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
-            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-            path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-
-        public static GraphicsPath RoundF(RectangleF rect, float radius)
+        public static Palette Of(ThemeKind kind) => kind switch
         {
-            var path = new GraphicsPath();
-            var d = Math.Max(1f, Math.Min(radius * 2f, Math.Min(rect.Width, rect.Height)));
-            path.AddArc(rect.Left, rect.Top, d, d, 180, 90);
-            path.AddArc(rect.Right - d, rect.Top, d, d, 270, 90);
-            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-            path.AddArc(rect.Left, rect.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
+            ThemeKind.Night => Night(),
+            ThemeKind.Sand => Sand(),
+            _ => Frost()
+        };
 
-        public static void FillRound(Graphics g, Rectangle rect, int radius, Color color)        {
-            using var path = Round(rect, radius);
-            using var brush = new SolidBrush(color);
-            g.FillPath(brush, path);
-        }
-
-        public static void DrawRound(Graphics g, Rectangle rect, int radius, Color color, float width = 1f)
+        public static void Set(ThemeKind kind)
         {
-            using var path = Round(rect, radius);
-            using var pen = new Pen(color, width);
-            g.DrawPath(pen, path);
+            Kind = kind;
+            P = Of(kind);
+            Changed?.Invoke();
         }
 
-        public static void Prepare(Graphics g)
+        /// <summary>A 白色毛玻璃：和 0.2.1 主页面一个质感。</summary>
+        private static Palette Frost() => new()
         {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        }
+            Light = true,
+            PlateTop = Color.FromArgb(253, 254, 255),
+            PlateBottom = Color.FromArgb(226, 236, 247),
+            Sheen = 92,
+            DarkEdge = true,
+            Edge = Color.FromArgb(24, 34, 48),
 
-        /// <summary>
-        /// 品牌标记：圆角方框 + 一条负载波形，右上一点状态灯。
-        /// 比卡通风更克制，但保留「小管家」的亲切感。
-        /// </summary>
-        public static void DrawMark(Graphics g, RectangleF r, Color color, Color? dot = null)
+            TextStrong = Color.FromArgb(26, 38, 54),
+            TextBody = Color.FromArgb(52, 68, 92),
+            TextMuted = Color.FromArgb(72, 88, 110),
+            TextFaint = Color.FromArgb(126, 140, 160),
+            Hint = Color.FromArgb(58, 78, 104),
+            CellText = Color.FromArgb(34, 48, 70),
+            CellIcon = Color.FromArgb(52, 72, 98),
+
+            CellIdle = 70,
+            CellHover = 120,
+            CellPress = 150,
+            LineIdle = 170,
+            LineHover = 210,
+
+            Accent = Color.FromArgb(46, 122, 224),
+            AccentText = Color.FromArgb(255, 255, 255),
+            Track = Color.FromArgb(120, 96, 118, 146),
+            SwitchOff = Color.FromArgb(70, 120, 140, 165),
+            Success = Color.FromArgb(22, 116, 88),
+            Temp = Color.FromArgb(190, 122, 34),
+
+            Cpu = Color.FromArgb(34, 142, 205),
+            Ram = Color.FromArgb(214, 82, 132),
+            Gpu = Color.FromArgb(122, 98, 180),
+            RingTrack = Color.FromArgb(52, 72, 96, 126),
+            RingText = Color.FromArgb(28, 40, 58),
+
+            Divider = Color.FromArgb(38, 20, 34, 52),
+            ChipText = Color.FromArgb(38, 52, 74)
+        };
+
+        /// <summary>B 暗夜琥珀：近黑玻璃 + 琥珀橙强调，参考深色系统工具的观感。</summary>
+        private static Palette Night() => new()
         {
-            var stroke = Math.Max(1.2f, r.Width / 15f);
-            using var pen = new Pen(color, stroke)
-            {
-                LineJoin = LineJoin.Round,
-                StartCap = LineCap.Round,
-                EndCap = LineCap.Round
-            };
+            Light = false,
+            PlateTop = Color.FromArgb(30, 32, 39),
+            PlateBottom = Color.FromArgb(17, 19, 24),
+            Sheen = 16,
+            DarkEdge = false,
+            Edge = Color.FromArgb(10, 12, 16),
 
-            var box = new RectangleF(r.Left + r.Width * 0.10f, r.Top + r.Height * 0.14f,
-                r.Width * 0.78f, r.Height * 0.72f);
-            using (var path = Round(Rectangle.Round(box), (int)Math.Max(4f, box.Height * 0.30f)))
-                g.DrawPath(pen, path);
+            TextStrong = Color.FromArgb(240, 244, 250),
+            TextBody = Color.FromArgb(210, 219, 232),
+            TextMuted = Color.FromArgb(168, 181, 200),
+            TextFaint = Color.FromArgb(136, 148, 168),
+            Hint = Color.FromArgb(178, 190, 208),
+            CellText = Color.FromArgb(236, 242, 250),
+            CellIcon = Color.FromArgb(226, 236, 248),
 
-            var midY = box.Top + box.Height * 0.54f;
-            g.DrawLines(pen, new[]
-            {
-                new PointF(box.Left + box.Width * 0.16f, midY),
-                new PointF(box.Left + box.Width * 0.33f, midY - box.Height * 0.22f),
-                new PointF(box.Left + box.Width * 0.50f, midY + box.Height * 0.20f),
-                new PointF(box.Left + box.Width * 0.67f, midY - box.Height * 0.12f),
-                new PointF(box.Left + box.Width * 0.84f, midY)
-            });
+            CellIdle = 24,
+            CellHover = 52,
+            CellPress = 74,
+            LineIdle = 42,
+            LineHover = 92,
 
-            if (dot.HasValue)
-            {
-                using var brush = new SolidBrush(dot.Value);
-                var d = Math.Max(2.6f, r.Width * 0.16f);
-                g.FillEllipse(brush, r.Right - d - 1f, r.Top, d, d);
-            }
-        }
+            Accent = Color.FromArgb(255, 168, 72),
+            AccentText = Color.FromArgb(40, 26, 8),
+            Track = Color.FromArgb(60, 255, 255, 255),
+            SwitchOff = Color.FromArgb(44, 255, 255, 255),
+            Success = Color.FromArgb(120, 214, 158),
+            Temp = Color.FromArgb(255, 200, 130),
 
-        public static string Bytes(long bytes)
+            Cpu = Color.FromArgb(255, 176, 74),
+            Ram = Color.FromArgb(255, 106, 138),
+            Gpu = Color.FromArgb(150, 164, 255),
+            RingTrack = Color.FromArgb(46, 255, 255, 255),
+            RingText = Color.FromArgb(246, 249, 255),
+
+            Divider = Color.FromArgb(34, 255, 255, 255),
+            ChipText = Color.FromArgb(226, 234, 246)
+        };
+
+        /// <summary>C 暖砂：米色磨砂纸 + 陶土橙强调，白天看不刺眼。</summary>
+        private static Palette Sand() => new()
         {
-            const double kb = 1024d, mb = kb * 1024d, gb = mb * 1024d;
-            if (bytes >= gb) return (bytes / gb).ToString("0.0") + "G";
-            if (bytes >= mb) return (bytes / mb).ToString("0") + "M";
-            if (bytes >= kb) return (bytes / kb).ToString("0") + "K";
-            return bytes + "B";
-        }
+            Light = true,
+            PlateTop = Color.FromArgb(252, 248, 241),
+            PlateBottom = Color.FromArgb(238, 228, 213),
+            Sheen = 74,
+            DarkEdge = true,
+            Edge = Color.FromArgb(96, 74, 54),
 
-        public static string Speed(double bytesPerSec)
-        {
-            const double kb = 1024d, mb = kb * 1024d;
-            if (bytesPerSec >= mb) return (bytesPerSec / mb).ToString("0.0") + "M";
-            if (bytesPerSec >= kb) return (bytesPerSec / kb).ToString("0") + "K";
-            return bytesPerSec.ToString("0") + "B";
-        }
+            TextStrong = Color.FromArgb(54, 42, 32),
+            TextBody = Color.FromArgb(76, 60, 46),
+            TextMuted = Color.FromArgb(104, 86, 68),
+            TextFaint = Color.FromArgb(140, 120, 98),
+            Hint = Color.FromArgb(92, 74, 56),
+            CellText = Color.FromArgb(58, 44, 32),
+            CellIcon = Color.FromArgb(88, 70, 52),
 
-        /// <summary>逐段画文字，返回结束时的 x。</summary>
-        public static float Run(Graphics g, string text, Font font, Color color, float x, float y)
-        {
-            using var brush = new SolidBrush(color);
-            g.DrawString(text, font, brush, x, y);
-            return x + g.MeasureString(text, font).Width;
-        }
+            CellIdle = 86,
+            CellHover = 138,
+            CellPress = 170,
+            LineIdle = 190,
+            LineHover = 230,
+
+            Accent = Color.FromArgb(198, 116, 74),
+            AccentText = Color.FromArgb(255, 252, 247),
+            Track = Color.FromArgb(120, 120, 96, 76),
+            SwitchOff = Color.FromArgb(66, 120, 96, 76),
+            Success = Color.FromArgb(46, 130, 96),
+            Temp = Color.FromArgb(168, 96, 56),
+
+            Cpu = Color.FromArgb(202, 120, 62),
+            Ram = Color.FromArgb(190, 86, 100),
+            Gpu = Color.FromArgb(126, 106, 158),
+            RingTrack = Color.FromArgb(66, 116, 92, 66),
+            RingText = Color.FromArgb(58, 44, 32),
+
+            Divider = Color.FromArgb(42, 92, 70, 50),
+            ChipText = Color.FromArgb(66, 50, 38)
+        };
     }
 }

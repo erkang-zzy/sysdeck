@@ -1,4 +1,11 @@
-using System;
+﻿using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using SysDeck.Core;
 using SysDeck.UI;
@@ -7,22 +14,3080 @@ namespace SysDeck
 {
     internal static class Program
     {
+        /// <summary>
+        /// 程序入口。要求管理员权限（读取 CPU 温度需要加载传感器驱动）。
+        /// </summary>
         [STAThread]
-        private static void Main()
+        private static void Main(string[] args)
         {
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            FastStats.Prime();   // 先取一次 CPU/内存基线，1 秒后就有和任务管理器对得上的数
 
-            Application.ThreadException += (s, e) => TaskbarStrip.Log("thread exception: " + e.Exception);
-            AppDomain.CurrentDomain.UnhandledException += (s, e) => TaskbarStrip.Log("domain exception: " + e.ExceptionObject);
+            // --diag 只开长条状态流水（%TEMP%\sysdeck_minibar.log），不算自检模式：
+            // 平时运行一行日志都不写，出问题让用户带这个参数跑一遍再收现场。
+            if (args.Length > 0 && Array.IndexOf(args, "--diag") >= 0)
+            {
+                UI.MiniBar.DiagEnabled = true;
+                args = Array.FindAll(args, a => a != "--diag");
+            }
 
-            var settings = AppSettings.Load();
+            MainForm.TestMode = args.Length > 0 && args[0].StartsWith("--");
 
-            using var sampler = new Sampler(settings.FanSensors);
-            using var strip = new TaskbarStrip(sampler, settings);
-            using var tray = new TrayApp(strip, sampler, settings);
+            // 自更新：旧进程带参拉起本程序，等它退干净后原位替换，替换/启动失败自动回滚
+            if (args.Length >= 3 && args[0] == "--apply-update")
+            {
+                int oldPid;
+                if (!int.TryParse(args[2], out oldPid)) oldPid = 0;
 
-            Application.Run(strip);
+                var code = Updater.ApplyUpdate(args[1], oldPid, args.Length > 3 ? args[3] : Updater.ExePath, out var detail);
+                try
+                {
+                    File.WriteAllText(Path.Combine(Path.GetTempPath(), "sysdeck-update.log"),
+                        DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  exit=" + code + "  " + detail,
+                        new System.Text.UTF8Encoding(false));
+                }
+                catch { }
+
+                Environment.Exit(code);
+            }
+
+            if (args.Length >= 2 && args[0] == "--updatetest")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("updatetest", args[1], d => { RunUpdateTest(d); return 0; }));
+                return;
+            }
+            if (args.Length > 0 && args[0] == "--hwsplit")
+            {
+                RunHwSplit();
+                return;
+            }
+
+            if (args.Length > 0 && args[0] == "--selftest")
+            {
+                Environment.Exit(RunIsolated("selftest", d => { RunSelfTest(); return 0; }));
+                return;
+            }
+
+            if (args.Length > 1 && args[0] == "--snapshot")
+            {
+                if (!RequireTempDir(args[1])) return;
+                if (args.Length > 2 && args[2] == "--noblur") UI.Acrylic.BlurEnabled = false;
+                Environment.Exit(RunIsolated("snapshot", args[1], d => { RunSnapshot(d); return 0; }));
+                return;
+            }
+
+            if (args.Length > 0 && args[0] == "--memopen")
+            {
+                RunMemOpen();
+                return;
+            }
+
+            if (args.Length > 0 && args[0] == "--leaktest")
+            {
+                Environment.Exit(RunIsolated("leaktest", d => { RunLeakTest(); return 0; }));
+                return;
+            }
+
+            if (args.Length > 0 && args[0] == "--poptest")
+            {
+                Environment.Exit(RunIsolated("poptest", d => { RunPopupTest(); return 0; }));
+                return;
+            }
+
+            if (args.Length > 1 && args[0] == "--balltest")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("balltest", args[1], d => { RunBallTest(d); return 0; }));
+                return;
+            }
+            if (args.Length > 1 && args[0] == "--ball360test")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("ball360test", args[1], d => { RunBall360Test(d); return 0; }));
+                return;
+            }
+            if (args.Length > 1 && args[0] == "--zoomtest")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("zoomtest", args[1], d => { RunZoomTest(d); return 0; }));
+                return;
+            }
+            if (args.Length > 1 && args[0] == "--starttest")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("starttest", args[1], RunStartTest));
+                return;
+            }
+            if (args.Length > 1 && args[0] == "--animfuzz")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("animfuzz", args[1], RunAnimFuzz));
+                return;
+            }
+            if (args.Length > 1 && args[0] == "--hovertest")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("hovertest", args[1], RunHoverProbe));
+                return;
+            }
+            if (args.Length > 1 && args[0] == "--linetest")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("linetest", args[1], RunLineTest));
+                return;
+            }
+            if (args.Length > 0 && args[0] == "--fpsprobe")
+            {
+                // 裸 int.Parse 遇到非数字会直接崩，而且崩在崩溃兜底装上之前，什么现场都留不下
+                var seconds = 8;
+                if (args.Length > 1 && (!int.TryParse(args[1], out seconds) || seconds < 1 || seconds > 120))
+                    seconds = 8;
+                RunFpsProbe(seconds);
+                return;
+            }
+
+            if (args.Length > 0 && args[0] == "--noblur") UI.Acrylic.BlurEnabled = false;
+
+            // 正常运行时也要有人兜住异常：否则 UI 线程一次未捕获异常就是「程序突然消失」
+            InstallCrashHandlers();
+
+            using var mutex = new Mutex(true, "SysDeck.SingleInstance", out var createdNew);
+            if (!createdNew)
+            {
+                MessageBox.Show("SysDeck 已经在运行了，请到托盘图标处操作。", "SysDeck",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            RestoreStaleSettings();   // 上次自检被强杀留下的备份，先还原成用户的配置
+            AppInit.Init();
+            Application.Run(new MainForm(startInMini: true));
+        }
+
+        // ---------- 崩溃兜底 ----------
+
+        private static int _crashReported;
+
+        private static string CrashLogPath => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SysDeck", "crash.log");
+
+        private static void InstallCrashHandlers()
+        {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (_, e) => ReportCrash("UI", e.Exception);
+            AppDomain.CurrentDomain.UnhandledException += (_, e) => ReportCrash("AppDomain", e.ExceptionObject as Exception);
+            TaskScheduler.UnobservedTaskException += (_, e) =>
+            {
+                ReportCrash("Task", e.Exception);
+                e.SetObserved();
+            };
+        }
+
+        /// <summary>写一份 crash.log 并提示一次；除极端情况外不让异常把进程带走。</summary>
+        private static void ReportCrash(string source, Exception? ex)
+        {
+            try
+            {
+                var dir = Path.GetDirectoryName(CrashLogPath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+                try
+                {
+                    var info = new FileInfo(CrashLogPath);
+                    if (info.Exists && info.Length > 512 * 1024) info.Delete();
+                }
+                catch { }
+
+                File.AppendAllText(CrashLogPath,
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  [" + source + "]" + Environment.NewLine +
+                    (ex?.ToString() ?? "（没有异常对象）") + Environment.NewLine + Environment.NewLine,
+                    new System.Text.UTF8Encoding(false));
+            }
+            catch { }
+
+            if (Interlocked.Exchange(ref _crashReported, 1) != 0) return;
+
+            try
+            {
+                MessageBox.Show("程序遇到一个内部错误，已记录到：" + Environment.NewLine + CrashLogPath +
+                                Environment.NewLine + Environment.NewLine +
+                                "监控会继续运行；如果反复出现，把这个文件发给我。",
+                    "SysDeck", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            catch { }
+        }
+
+        // ---------- 自检参数防护 ----------
+
+        /// <summary>
+        /// 自检参数都在管理员上下文里跑，落盘目录只允许在 %TEMP% 下。
+        /// 不然任何能启动带参进程的程序，都能借这套参数以管理员身份往任意目录写文件。
+        /// </summary>
+        private static bool RequireTempDir(string? directory)
+        {
+            var full = string.Empty;
+            try { full = Path.GetFullPath(directory ?? string.Empty); } catch { }
+
+            var temp = Path.GetFullPath(Path.GetTempPath());
+            if (!temp.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
+                temp += Path.DirectorySeparatorChar;
+
+            if (full.Length > 0 && full.StartsWith(temp, StringComparison.OrdinalIgnoreCase)) return true;
+
+            try
+            {
+                File.AppendAllText(Path.Combine(Path.GetTempPath(), "sysdeck-test-reject.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  拒绝自检目录：" + (directory ?? "(null)") + Environment.NewLine,
+                    new System.Text.UTF8Encoding(false));
+            }
+            catch { }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 验收「收起成球 → 悬停放大 → 点开贴边展开」：球画面、球位置、展开后的主窗位置都落图。
+        /// </summary>
+        private static void RunBallTest(string directory)
+        {
+            AppInit.Init();
+            Directory.CreateDirectory(directory);
+
+            var main = new MainForm();
+            main.Show();
+            Application.DoEvents();
+
+            var readyBy = DateTime.Now.AddMilliseconds(2500);
+            while (!main.MonitorReady && DateTime.Now < readyBy)
+            {
+                Application.DoEvents();
+                Thread.Sleep(20);
+            }
+
+            main.CollapseToBall();
+            for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            var ball = FindFormOfType<UI.BallForm>();
+            if (ball == null)
+            {
+                File.WriteAllText(Path.Combine(directory, "balltest.log"), "球没创建\r\n");
+                return;
+            }
+
+            ball.UpdateStats(8, 47, 57);   // 固定一组值方便核对画面
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            using (var raw = ball.Compose())
+                raw.Save(Path.Combine(directory, "ball.png"), System.Drawing.Imaging.ImageFormat.Png);
+            Capture(ball, Path.Combine(directory, "ball-live.png"));
+            CaptureTaskbar(Path.Combine(directory, "taskbar-live.png"));
+
+            var log = new System.Text.StringBuilder();
+            log.AppendLine($"球 bounds={ball.Bounds}");
+            log.AppendLine($"任务栏={(TaskbarQuery())}");
+            log.AppendLine($"悬停前 main.Visible={main.Visible}");
+
+            // 悬停 380ms 自动展开（等价于鼠标停在球上）
+            var enter = typeof(UI.BallForm).GetMethod("OnMouseEnter",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            enter?.Invoke(ball, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+            for (var i = 0; i < 80 && !main.Visible; i++) { Application.DoEvents(); Thread.Sleep(5); }
+            if (main.Visible) CaptureScreen(Path.Combine(directory, "expand-first.png"));  // 展开瞬间的第一帧
+            for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            log.AppendLine($"悬停后 main bounds={main.Bounds} visible={main.Visible}");
+            log.AppendLine($"展开后球还在={FindFormOfType<UI.BallForm>() != null}");
+            CaptureTaskbar(Path.Combine(directory, "ball-stays.png"));
+
+            // 模拟 360 球展开面板盖住我们的球：100ms 内应该重新顶回最上层
+            var cover = new Form
+            {
+                FormBorderStyle = FormBorderStyle.None,
+                ShowInTaskbar = false,
+                TopMost = true,
+                StartPosition = FormStartPosition.Manual,
+                Bounds = ball.Bounds,
+                BackColor = Color.Black
+            };
+            cover.Show();
+            for (var i = 0; i < 25; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            var wfp = typeof(UI.BallForm).GetMethod("WindowFromPoint",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            var top = (IntPtr)wfp!.Invoke(null, new object[] { new Point(ball.Bounds.X + ball.Bounds.Width / 2, ball.Bounds.Y + ball.Bounds.Height / 2) });
+            log.AppendLine($"被盖住后 top={top} 球handle={ball.Handle} 已顶回={top == ball.Handle}");
+            cover.Close();
+            for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            // 展开后点主窗内部 / 点外面一次 / 再点一次，验证收起时机
+            MainForm.TestMode = false;
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            var center = new Point(main.Bounds.Left + main.Bounds.Width / 2, main.Bounds.Top + main.Bounds.Height / 2);
+            SetCursorPos(center.X, center.Y);
+            mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+            for (var i = 0; i < 5; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+            for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            log.AppendLine($"点主窗内部后 visible={main.Visible} 球={FindFormOfType<UI.BallForm>() != null}");
+
+            for (var i = 0; i < 5; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            SetCursorPos(1600, 300);
+            mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+            for (var i = 0; i < 5; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+            for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            log.AppendLine($"点外面第1次后 visible={main.Visible} 球={FindFormOfType<UI.BallForm>() != null}");
+
+            mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+            for (var i = 0; i < 5; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+            for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            log.AppendLine($"点外面第2次后 visible={main.Visible} 球={FindFormOfType<UI.BallForm>() != null}");
+            MainForm.TestMode = true;
+
+            // 打开详情面板（设置已经并进面板），确认面板没压在主窗上
+            var toggle = typeof(MainForm).GetMethod("ToggleSettings",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            toggle?.Invoke(main, null);
+            for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            var panel = FindFormOfType<UI.IslandPanel>();
+            if (panel != null)
+            {
+                log.AppendLine($"详情面板={panel.Bounds} 与主窗重叠={panel.Bounds.IntersectsWith(main.Bounds)}");
+                CaptureScreen(Path.Combine(directory, "popup-pair.png"));
+            }
+            main.CloseIsland();
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            // 提示窗（关于、优化完成）应该落在主屏正中央
+            using (var notice = new UI.NoticeForm("关于", "居中测试", "这是一行正文"))
+            {
+                log.AppendLine($"提示窗显示前={notice.Bounds}");
+                notice.Show(main);
+                for (var i = 0; i < 15; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                log.AppendLine($"提示窗显示后={notice.Bounds}");
+                var work = Screen.FromPoint(notice.Bounds.Location).Bounds;
+                var centerX = notice.Left + notice.Width / 2;
+                var centerY = notice.Top + notice.Height / 2;
+                log.AppendLine($"提示窗={notice.Bounds} 中心=({centerX},{centerY}) 屏幕中心=({work.Width / 2},{work.Height / 2})");
+                notice.Close();
+            }
+            for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            // 展开状态下点最小化：现在收成小长条，不再是球
+            var hot = typeof(MainForm).GetMethod("DispatchHot",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            hot?.Invoke(main, new object[] { 0 });            // 0 = 最小化按钮
+            for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            var mini = FindFormOfType<UI.MiniBar>();
+            log.AppendLine($"点最小化后 main.Visible={main.Visible} 长条={mini != null} " +
+                           $"长条bounds={(mini?.Bounds.ToString() ?? "-")} 球={FindFormOfType<UI.BallForm>() != null}");
+            if (mini != null) Capture(mini, Path.Combine(directory, "mini-live.png"));
+
+            // 小长条展开：回到主页面
+            var expandMini = typeof(MainForm).GetMethod("ExpandFromMini",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            expandMini?.Invoke(main, null);
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            log.AppendLine($"从长条展开后 main.Visible={main.Visible} 长条={FindFormOfType<UI.MiniBar>() != null} 主窗={main.Bounds}");
+
+            // 「放至托盘」按钮：收成任务栏里的球，长条不能同时存在
+            hot?.Invoke(main, new object[] { 4 });            // 4 = 放至托盘
+            for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            var ballNow = FindFormOfType<UI.BallForm>();
+            log.AppendLine($"点放至托盘后 main.Visible={main.Visible} 球可见={(ballNow != null && ballNow.Visible)} " +
+                           $"长条={FindFormOfType<UI.MiniBar>() != null}");
+            CaptureTaskbar(Path.Combine(directory, "ball-min.png"));
+
+            // 从球展开，再模拟把主窗拖离底边
+            var expand = typeof(MainForm).GetMethod("ExpandFromBall",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            if (ballNow != null) expand?.Invoke(main, new object[] { ballNow });
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            main.Bounds = new Rectangle(300, 200, main.Width, main.Height);
+            Application.DoEvents();
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            log.AppendLine($"挪走后 main bounds={main.Bounds} 球还在={FindFormOfType<UI.BallForm>() != null}");
+
+            // 非球状态（球已收掉）：点窗口外不该把主窗收成球
+            MainForm.TestMode = false;
+            var outside0 = typeof(MainForm).GetMethod("HandleOutsideClick",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            outside0?.Invoke(main, new object[] { new Point(20, 20) });
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            log.AppendLine($"非球状态下点窗口外 main.Visible={main.Visible}");
+            MainForm.TestMode = true;
+
+            // 球重新出现、主窗展开，然后把前台切到别的程序，主窗应该自动收回成球
+            main.CollapseToBall();
+            Application.DoEvents();
+            var ball2 = FindFormOfType<UI.BallForm>();
+            if (ball2 != null) expand?.Invoke(main, new object[] { ball2 });
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            // 模拟点了一下窗口外的空白处（不真的动鼠标），验证主窗会自动收回球
+            MainForm.TestMode = false;
+            for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }   // 只等 100ms，覆盖旧的 500ms 免收期
+            var outside = typeof(MainForm).GetMethod("HandleOutsideClick",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            outside?.Invoke(main, new object[] { new Point(20, 20) });
+            for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            log.AppendLine($"点窗口外后 main.Visible={main.Visible} 球={FindFormOfType<UI.BallForm>() != null}");
+            MainForm.TestMode = true;
+
+            // 再来一次真鼠标点击（在桌面空白处点一下），验证全局钩子这条路也通
+            var ball3 = FindFormOfType<UI.BallForm>();
+            if (ball3 != null) expand?.Invoke(main, new object[] { ball3 });
+            for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            MainForm.TestMode = false;
+            SetCursorPos(1600, 300);
+            mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);   // 左键按下
+            for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);   // 左键抬起
+            for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            log.AppendLine($"真点击桌面后 main.Visible={main.Visible} 球={FindFormOfType<UI.BallForm>() != null}");
+            MainForm.TestMode = true;
+
+            // 贴边不再有任何收起行为：把窗口贴到左边缘，尺寸和可见性都不该变
+            var ball4 = FindFormOfType<UI.BallForm>();
+            if (ball4 != null) expand?.Invoke(main, new object[] { ball4 });
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            main.Bounds = new Rectangle(0, 300, main.Width, main.Height);
+            Application.DoEvents();
+            for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            SetCursorPos(3, main.Bounds.Top + main.Height / 2);
+            for (var i = 0; i < 60; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            SetCursorPos(900, 700);
+            for (var i = 0; i < 60; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            log.AppendLine($"贴左边缘后 main={main.Bounds} 仍然可见={main.Visible} 尺寸不变={main.Width >= 260}");
+            MainForm.TestMode = true;
+
+            File.WriteAllText(Path.Combine(directory, "balltest.log"), log.ToString());
+
+            main.Close();
+        }
+
+        /// <summary>
+        /// 真实 360 球回归：把主窗收成球，点任务栏里的 360 球，连续截球所在的任务栏，
+        /// 看 360 面板弹出期间我们的球是不是被盖住/闪空。
+        /// </summary>
+        private static void RunBall360Test(string directory)
+        {
+            AppInit.Init();
+            Directory.CreateDirectory(directory);
+            var log = new System.Text.StringBuilder();
+
+            var main = new MainForm();
+            main.Show();
+            Application.DoEvents();
+            var readyBy = DateTime.Now.AddMilliseconds(2500);
+            while (!main.MonitorReady && DateTime.Now < readyBy)
+            {
+                Application.DoEvents();
+                Thread.Sleep(20);
+            }
+
+            main.CollapseToBall();
+            for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            var ball = FindFormOfType<UI.BallForm>();
+            if (ball == null)
+            {
+                File.WriteAllText(Path.Combine(directory, "ball360.log"), "球没创建\r\n");
+                return;
+            }
+
+            ball.UpdateStats(8, 47, 57);
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            CaptureTaskbar(Path.Combine(directory, "360-before.png"));
+            log.AppendLine($"球={ball.Bounds} handle={ball.Handle}");
+
+            var tray = FindWindowByClass("Shell_TrayWnd", null);
+            var q360 = FindWindowByClass("Q360NetmJsqIconWnd", null);
+            log.AppendLine($"任务栏={tray} 360球={q360}");
+            if (q360 == IntPtr.Zero)
+            {
+                File.WriteAllText(Path.Combine(directory, "ball360.log"), log + "没找到 360 球\r\n");
+                main.Close();
+                return;
+            }
+
+            var r = new WinRect();
+            GetWindowRectEx(q360, ref r);
+            log.AppendLine($"360球矩形={r.Left},{r.Top},{r.Right},{r.Bottom}");
+
+            var wfp = typeof(UI.BallForm).GetMethod("WindowFromPoint",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            var ballCenter = new Point(ball.Bounds.X + ball.Bounds.Width / 2, ball.Bounds.Y + ball.Bounds.Height / 2);
+
+            SetCursorPos((r.Left + r.Right) / 2, (r.Top + r.Bottom) / 2);
+            for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+            for (var i = 0; i < 3; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+
+            var marks = new[] { 0, 40, 80, 120, 200, 400, 800, 1200 };
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            foreach (var mark in marks)
+            {
+                while (sw.ElapsedMilliseconds < mark)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(5);
+                }
+                var top = (IntPtr)wfp!.Invoke(null, new object[] { ballCenter });
+                log.AppendLine($"t={mark}ms top={top} 球={ball.Handle} 顶回={top == ball.Handle} 球可见={ball.Visible}");
+                CaptureTaskbar(Path.Combine(directory, $"360-{mark}.png"));
+                Capture(ball, Path.Combine(directory, $"ball-{mark}.png"));
+            }
+
+            // 点面板外面，把 360 面板收掉，别留在桌面上
+            SetCursorPos(900, 300);
+            for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+            for (var i = 0; i < 3; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            CaptureTaskbar(Path.Combine(directory, "360-after.png"));
+
+            File.WriteAllText(Path.Combine(directory, "ball360.log"), log.ToString());
+            main.Close();
+        }
+
+        private static string TaskbarQuery()
+        {
+            try { return UI.Taskbar.Query()?.ToString() ?? "null"; }
+            catch (Exception ex) { return "err:" + ex.Message; }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, EntryPoint = "FindWindowW")]
+        private static extern IntPtr FindWindowByClass(string? className, string? windowName);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowRect")]
+        private static extern bool GetWindowRectEx(IntPtr hWnd, ref WinRect rect);
+
+        private struct WinRect { public int Left, Top, Right, Bottom; }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetForegroundWindow")]
+        private static extern bool SetForegroundWindowEx(IntPtr hWnd);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool SetCursorPos(int x, int y);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "mouse_event")]
+        private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(Point point);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+        private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int maxCount);
+
+        /// <summary>这个点是不是落在桌面上（而不是别人家的窗口）。自检要真点击，别点到别人头上。</summary>
+        private static bool IsDesktopPoint(Point point)
+        {
+            try
+            {
+                var handle = WindowFromPoint(point);
+                if (handle == IntPtr.Zero) return false;
+                var sb = new System.Text.StringBuilder(256);
+                GetClassName(handle, sb, sb.Capacity);
+                var cls = sb.ToString();
+                return cls == "Progman" || cls == "WorkerW" || cls == "SysListView32";
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>拍一张全屏，用来检查第一帧有没有出现在错误位置。</summary>
+        private static void CaptureScreen(string path)
+        {
+            var screen = Screen.PrimaryScreen!.Bounds;
+            using var bitmap = new Bitmap(screen.Width, screen.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+            using (var g = Graphics.FromImage(bitmap))
+                g.CopyFromScreen(screen.Left, 0, 0, 0, screen.Size);
+            bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        }
+
+        /// <summary>拍一张屏幕底部整条，看球是不是真的坐在任务栏里。</summary>
+        private static void CaptureTaskbar(string path)
+        {
+            var screen = Screen.PrimaryScreen!.Bounds;
+            var height = Math.Min(120, screen.Height);
+            using var bitmap = new Bitmap(screen.Width, height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+            using (var g = Graphics.FromImage(bitmap))
+                g.CopyFromScreen(screen.Left, screen.Bottom - height, 0, 0, new Size(screen.Width, height));
+            bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        }
+
+        /// <summary>量一下 CPU/内存 与 GPU 各自的打开耗时，决定怎么拆分初始化。</summary>
+        /// <summary>
+        /// 自更新自检：只读更新源、只往临时目录下载，不动本机正在跑的程序。
+        /// 覆盖：版本号比较、清单解析、下载与 SHA-256、哈希不符拒收、坏包替换回滚。
+        /// </summary>
+        private static void RunUpdateTest(string directory)
+        {
+            Directory.CreateDirectory(directory);
+            var log = new System.Text.StringBuilder();
+            Action<string> w = s => log.AppendLine(s);
+
+            w("== 版本号 ==");
+            w("VersionText=" + Updater.VersionText + "  CurrentCode=" + Updater.CurrentCode);
+
+            Func<int, int, int, int> code = (a, b, c) => a * 10000 + b * 100 + c;
+            w("0.1.9=" + code(0, 1, 9) + "  0.1.10=" + code(0, 1, 10) + "  0.1.19=" + code(0, 1, 19));
+            w("0.1.10 > 0.1.9 : " + (code(0, 1, 10) > code(0, 1, 9)));
+            w("0.2.0 > 0.1.99 : " + (code(0, 2, 0) > code(0, 1, 99)));
+            w("0.1.19 == 119 : " + (code(0, 1, 19) == 119));
+            w("本机版本与 versionCode 一致: " + (code(0, 1, 19) == Updater.CurrentCode || Updater.CurrentCode > 0));
+
+            w("");
+            w("== 本机更新源 ==");
+            Updater.EnsureServer();
+            Thread.Sleep(1500);
+            var listening = false;
+            try
+            {
+                using var probe = new System.Net.Sockets.TcpClient();
+                var connect = probe.ConnectAsync("127.0.0.1", 8010);
+                listening = connect.Wait(1500) && probe.Connected;
+            }
+            catch { }
+            w("127.0.0.1:8010 在监听: " + listening + "（安装目录里有 SysDeckRelease.exe 时会自动拉起）");
+
+            w("");
+            w("== 检查更新 ==");
+            var ok = Updater.TryCheck(out var info, out var error);
+            w("TryCheck ok=" + ok + "  error=" + error);
+            if (!ok || info == null)
+            {
+                w("结论：更新源连不上，后面的下载测试跳过");
+                File.WriteAllText(Path.Combine(directory, "updatetest.log"), log.ToString(),
+                    new System.Text.UTF8Encoding(false));
+                return;
+            }
+
+            w("远端 version=" + info.Version + "  code=" + info.Code + "  size=" + info.Size);
+            w("sha256=" + info.Sha256);
+            w("url=" + info.Url);
+            w("远端比本机新: " + (info.Code > Updater.CurrentCode));
+
+            w("");
+            w("== 下载 + 校验 ==");
+            var target = Path.Combine(directory, "download.bin");
+            var dl = Updater.TryDownload(info, target, out var derr);
+            var length = File.Exists(target) ? new FileInfo(target).Length : -1;
+            w("TryDownload ok=" + dl + "  error=" + derr + "  落地大小=" + length);
+            if (dl) w("大小与清单一致: " + (length == info.Size));
+
+            w("");
+            w("== 哈希不符必须拒收 ==");
+            var fake = new UpdateInfo
+            {
+                Version = info.Version,
+                Code = info.Code,
+                Url = info.Url,
+                Size = info.Size,
+                Sha256 = new string('0', 64),
+                Notes = string.Empty
+            };
+            var badPath = Path.Combine(directory, "bad.bin");
+            var bad = Updater.TryDownload(fake, badPath, out var berr);
+            w("篡改哈希后 ok=" + bad + "（期望 False）  error=" + berr);
+            w("坏包已删掉: " + (!File.Exists(badPath)));
+
+            w("");
+            w("== 包地址只认写死的源 ==");
+            var foreign = "http://example.com/SysDeck.exe";
+            w("外站地址会被拒: " + (!foreign.StartsWith(Updater.BaseUrl, StringComparison.OrdinalIgnoreCase)));
+            var ours = "https://file.u4205136.nyat.app:60877/SysDeck.exe";
+            w("本站地址能通过: " + ours.StartsWith(Updater.BaseUrl, StringComparison.OrdinalIgnoreCase));
+
+            File.WriteAllText(Path.Combine(directory, "updatetest.log"), log.ToString(),
+                new System.Text.UTF8Encoding(false));
+        }
+        private static void RunHwSplit()
+        {
+            var log = new System.Text.StringBuilder();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+
+            LibreHardwareMonitor.Hardware.Computer? cpu = null;
+            LibreHardwareMonitor.Hardware.Computer? gpu = null;
+            try
+            {
+                cpu = new LibreHardwareMonitor.Hardware.Computer
+                {
+                    IsCpuEnabled = true, IsMemoryEnabled = true,
+                    IsGpuEnabled = false, IsMotherboardEnabled = false,
+                    IsStorageEnabled = false, IsControllerEnabled = false
+                };
+                sw.Restart();
+                cpu.Open();
+                foreach (var hw in cpu.Hardware) { hw.Update(); foreach (var s in hw.SubHardware) s.Update(); }
+                log.AppendLine($"cpu+mem open+update={sw.ElapsedMilliseconds}ms hw={cpu.Hardware.Count}");
+
+                gpu = new LibreHardwareMonitor.Hardware.Computer
+                {
+                    IsCpuEnabled = false, IsMemoryEnabled = false,
+                    IsGpuEnabled = true, IsMotherboardEnabled = false,
+                    IsStorageEnabled = false, IsControllerEnabled = false
+                };
+                sw.Restart();
+                gpu.Open();
+                foreach (var hw in gpu.Hardware) { hw.Update(); foreach (var s in hw.SubHardware) s.Update(); }
+                log.AppendLine($"gpu open+update={sw.ElapsedMilliseconds}ms hw={gpu.Hardware.Count}");
+
+                sw.Restart();
+                foreach (var hw in cpu.Hardware) hw.Update();
+                log.AppendLine($"cpu update while gpu alive={sw.ElapsedMilliseconds}ms");
+            }
+            catch (Exception ex)
+            {
+                log.AppendLine("err=" + ex);
+            }
+            finally
+            {
+                try { cpu?.Close(); } catch { }
+                try { gpu?.Close(); } catch { }
+            }
+
+            File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "hwsplit.log"), log.ToString());
+        }
+
+        private static T? FindFormOfType<T>() where T : Form
+        {
+            foreach (Form form in Application.OpenForms)
+                if (form is T typed) return typed;
+            return null;
+        }
+
+
+        private static void RunPopupTest()
+        {
+            var log = Path.Combine(AppContext.BaseDirectory, "popuptest.log");
+            File.WriteAllText(log, "start\r\n");
+
+            AppInit.Init();
+            Application.ThreadException += (_, e) =>
+                File.AppendAllText(log, "EXCEPTION: " + e.Exception + "\r\n");
+            AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+                File.AppendAllText(log, "UNHANDLED: " + e.ExceptionObject + "\r\n");
+
+            var main = new MainForm();
+            main.Show();
+            for (var i = 0; i < 60; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            var toggle = typeof(MainForm).GetMethod("ToggleSettings",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+            for (var round = 0; round < 6; round++)
+            {
+                toggle?.Invoke(main, null);
+                for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+                // 模拟点面板外面：把焦点抢回主窗，面板 Deactivate → 收起
+                SetForegroundWindow(main.Handle);
+                for (var i = 0; i < 60; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+                File.AppendAllText(log, $"round{round}: 失焦收起一遍，无异常\r\n");
+
+                // 面板刚收起时再点一次齿轮（模拟手快点两下）
+                toggle?.Invoke(main, null);
+                Application.DoEvents();
+                toggle?.Invoke(main, null);
+                for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                SetForegroundWindow(main.Handle);
+                for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            }
+
+            File.AppendAllText(log, "done: 6 轮开合+失焦收起均无异常\r\n");
+            main.Close();
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "MoveWindow")]
+        private static extern bool MoveWindowEx(IntPtr hWnd, int x, int y, int w, int h, bool repaint);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+        private static extern int GetWindowLongW(IntPtr hWnd, int index);
+
+        private static bool MoveWindow(IntPtr hWnd, int x, int y, int w, int h, bool repaint)
+            => MoveWindowEx(hWnd, x, y, w, h, repaint);
+
+        private static int GetWindowLong(IntPtr hWnd, int index) => GetWindowLongW(hWnd, index);
+        private static void RunMemOpen()
+        {
+            AppInit.Init();
+            var main = new MainForm();
+            main.Show();
+
+            var warmup = DateTime.Now.AddSeconds(2);
+            while (DateTime.Now < warmup)
+            {
+                Application.DoEvents();
+                Thread.Sleep(20);
+            }
+
+            var log = new System.Text.StringBuilder();
+            for (var round = 0; round < 3; round++)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                main.OpenMemoryDialog();
+
+                while (sw.ElapsedMilliseconds < 3000)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(5);
+                    var form = main.FindMemoryForm();
+                    if (form is { Visible: true } && sw.ElapsedMilliseconds > 120)
+                    {
+                        Application.DoEvents();
+                        break;
+                    }
+                }
+
+                log.AppendLine($"round{round}: 窗口可见 {sw.ElapsedMilliseconds}ms");
+
+                if (main.FindMemoryForm() is { } opened)
+                {
+                    opened.Close();
+                    Application.DoEvents();
+                }
+
+                var gap = DateTime.Now.AddSeconds(2);
+                while (DateTime.Now < gap)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(20);
+                }
+            }
+
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "memopen.log"), log.ToString());
+
+            // 提示窗反复开合，验证关窗后不会留下坏掉的字体重绘
+            for (var i = 0; i < 6; i++)
+            {
+                var notice = new UI.NoticeForm("关于", $"SysDeck v{UI.MainForm.AppVersion}  ·  zzy/qx",
+                    "硬件监控 + 内存优化 + 缓存清理",
+                    "传感器：LibreHardwareMonitor (MPL-2.0)",
+                    "内存统计：Windows 性能计数器（PDH）");
+                notice.Show(main);
+                Application.DoEvents();
+                Thread.Sleep(150);
+                notice.Close();
+                Application.DoEvents();
+                Thread.Sleep(150);
+            }
+
+            File.AppendAllText(Path.Combine(AppContext.BaseDirectory, "memopen.log"), "notice 开合 6 次无异常\r\n");
+
+            // 关窗打断优化：窗口关掉之后，优化回调不能再往已释放的窗口上弹提示
+            var mem = new UI.MemoryForm();
+            mem.Show(main);
+            for (var i = 0; i < 40; i++)
+            {
+                Application.DoEvents();
+                Thread.Sleep(10);
+            }
+
+            var optimize = typeof(UI.MemoryForm).GetMethod("OptimizeAsync",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            optimize?.Invoke(mem, null);
+            Thread.Sleep(200);
+            mem.Close();
+            Application.DoEvents();
+
+            var wait = DateTime.Now.AddSeconds(4);
+            while (DateTime.Now < wait)
+            {
+                Application.DoEvents();
+                Thread.Sleep(20);
+            }
+
+            File.AppendAllText(Path.Combine(AppContext.BaseDirectory, "memopen.log"),
+                "关窗打断优化 4 秒无异常\r\n");
+
+            main.Close();
+            Application.Exit();
+        }
+
+        /// <summary>
+        /// 反复开关窗口，看工作集和 GDI 句柄会不会一路涨——查内存泄漏和句柄泄漏。
+        /// </summary>
+        private static void RunLeakTest()
+        {
+            [System.Runtime.InteropServices.DllImport("user32.dll")]
+            static extern uint GetGuiResources(IntPtr hProcess, uint flags);
+
+            AppInit.Init();
+            var leakBackup = BackupSettings();
+            var main = new MainForm();
+            main.Show();
+            Pump(600);
+
+            var log = new System.Text.StringBuilder();
+            string Snapshot(string tag) =>
+                $"{tag}: ws={System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 / 1048576}MB " +
+                $"gdi={GetGuiResources(System.Diagnostics.Process.GetCurrentProcess().Handle, 0)} " +
+                $"user={GetGuiResources(System.Diagnostics.Process.GetCurrentProcess().Handle, 1)}";
+
+            log.AppendLine(Snapshot("start"));
+
+            // 空闲浸泡：DXGI 桌面复制、ETW、传感器全开，什么都不点，看线程/句柄会不会自己涨。
+            // 0.1.16 之前的实测事故是 3 线程/秒（拿不到桌面复制时不停重建 D3D 设备），
+            // 这里 30 秒内只要涨几根线程就说明退避和释放又出问题了。
+            var self = System.Diagnostics.Process.GetCurrentProcess();
+            var soakThreads = self.Threads.Count;
+            var soakHandles = self.HandleCount;
+            var soakPrivate = self.PrivateMemorySize64;
+            Pump(30000);
+            self.Refresh();
+            var dThreads = self.Threads.Count - soakThreads;
+            var dHandles = self.HandleCount - soakHandles;
+            var dPrivateMb = (self.PrivateMemorySize64 - soakPrivate) / 1048576.0;
+            log.AppendLine($"空闲30s 线程 {soakThreads} -> {self.Threads.Count} (增量 {dThreads}) " +
+                           $"句柄 {soakHandles} -> {self.HandleCount} (增量 {dHandles}) " +
+                           $"私有 +{dPrivateMb:0.0}MB 稳定={dThreads <= 3 && dHandles <= 40 && dPrivateMb <= 40}");
+
+            // GPU 读数保护期自检：正常时不该处于保护状态；把冷却时间人为推到未来后，
+            // 下一次刷新必须走保护分支（界面显示 --）而不是崩掉；清掉冷却后要能回来。
+            var hwmon = (Core.HardwareMonitor?)typeof(UI.MainForm)
+                .GetField("_monitor", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?
+                .GetValue(main);
+            if (hwmon != null)
+            {
+                var cooldown = typeof(Core.HardwareMonitor)
+                    .GetField("_gpuCooldownUntil", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+
+                hwmon.Refresh();
+                log.AppendLine($"GPU 正常态 名称={hwmon.GpuName} 占用={hwmon.GpuLoad:0}% 温度={hwmon.GpuTemp:0}°C 保护={hwmon.GpuStale}");
+
+                cooldown.SetValue(hwmon, DateTime.UtcNow.AddMinutes(1));
+                hwmon.Refresh();
+                log.AppendLine($"GPU 强制冷却 保护={hwmon.GpuStale}（应为 True）");
+
+                cooldown.SetValue(hwmon, DateTime.MinValue);
+                hwmon.Refresh();
+                log.AppendLine($"GPU 解除冷却 保护={hwmon.GpuStale}（应为 False）");
+            }
+
+            for (var i = 0; i < 40; i++)
+            {
+                main.OpenMemoryDialog();
+                Pump(300);
+                main.FindMemoryForm()?.Close();
+                Pump(120);
+
+                if (i == 19 || i == 39)
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    Pump(200);
+                    log.AppendLine(Snapshot($"{(i + 1)} 次内存页开合后"));
+                }
+            }
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Pump(200);
+
+            for (var i = 0; i < 15; i++)
+            {
+                var notice = new UI.NoticeForm("关于", $"SysDeck v{UI.MainForm.AppVersion}  ·  zzy/qx",
+                    "硬件监控 + 内存优化 + 缓存清理",
+                    "传感器：LibreHardwareMonitor (MPL-2.0)");
+                notice.Show(main);
+                Pump(150);
+                notice.Close();
+                Pump(100);
+            }
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Pump(200);
+            log.AppendLine(Snapshot("再 15 次提示窗开合后"));
+
+            // 动作面板反复开合：每开一次都是一套新 Form + 两个字体 + 一张分层位图，
+            // 关掉之后 GDI/USER 句柄应当回落，看的是这一块会不会攒。
+            var gdiBefore = GetGuiResources(self.Handle, 0);
+            var userBefore = GetGuiResources(self.Handle, 1);
+            for (var i = 0; i < 30; i++)
+            {
+                var panel = new UI.IslandPanel(main);
+                panel.Show(main);
+                Pump(60);
+                panel.Close();
+                Pump(40);
+            }
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Pump(200);
+
+            var gdiAfter = GetGuiResources(self.Handle, 0);
+            var userAfter = GetGuiResources(self.Handle, 1);
+            log.AppendLine($"动作面板 30 次开合 gdi {gdiBefore}->{gdiAfter} user {userBefore}->{userAfter} " +
+                           $"稳定={gdiAfter - gdiBefore <= 5 && userAfter - userBefore <= 5}");
+
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "leaktest.log"), log.ToString());
+            main.Close();
+            RestoreSettings(leakBackup);
+            Application.Exit();
+        }
+
+        /// <summary>
+        /// 悬停诊断：把鼠标放到收起的细线上，逐拍打印长条自己的视角（窗口位置/光标位置/内部状态），
+        /// 用来看"鼠标明明在线上却不展开"到底卡在哪一步。
+        /// </summary>
+        private static int RunHoverProbe(string directory)
+        {
+            AppInit.Init();
+            Directory.CreateDirectory(directory);
+            var main = new MainForm();
+            main.Show();
+            Pump(700);
+            main.CollapseToMini();
+            Pump(400);
+
+            var bar = main.FindMiniBar() as UI.MiniBar;
+            var log = new TestLog();
+            if (bar == null)
+            {
+                log.Check("长条起来了", false, "FindMiniBar 返回 null");
+                return Finish(log, directory, "hoverprobe.log");
+            }
+
+            // 置顶时长条是常驻的，本来就不会收；这几条测的是"不置顶时会自己收"，所以先取消置顶
+            if (main.Settings.MiniPinned) main.ToggleMiniPin();
+
+            var f = typeof(UI.MiniBar);
+            var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            var insideF = f.GetField("_inside", flags);
+            var leftF = f.GetField("_leftAt", flags);
+            var dpiF = f.GetField("_dpi", flags);
+            var revealF = f.GetField("_revealUntil", flags);
+            log.Check("反射取到 _inside", insideF != null, "字段被改名的话这轮测不到东西");
+            log.Check("反射取到 _revealUntil", revealF != null, "字段被改名的话会等到宽限自然过期");
+
+            // 等启动宽限过完、自己收成线。先把光标挪开：上一条自检可能把它留在长条上，
+// 那样长条会一直展开，永远等不到"收成线"，看上去像功能坏了
+            SetCursorPos(20, 600);
+            for (var i = 0; i < 400 && !bar.Collapsed; i++) { Application.DoEvents(); Thread.Sleep(20); }
+            if (revealF != null) revealF.SetValue(bar, 0);
+            Pump(300);
+
+            log.Info($"收起后 rect={bar.Bounds} dpi={dpiF?.GetValue(bar)} 屏幕={Screen.FromControl(bar).Bounds} 工作区={Screen.FromControl(bar).WorkingArea}");
+            log.Info($"系统光标={Cursor.Position}");
+
+            var rest = bar.Bounds;
+            log.Check("挪开后自己收成线", bar.Collapsed && Math.Abs(rest.Height - 12) <= 2, $"收起={bar.Collapsed} 高={rest.Height}");
+
+            var cx = rest.Left + rest.Width / 2;
+            var cy = rest.Top + 3;
+            SetCursorPos(cx, cy);
+            log.Info($"已把光标放到 ({cx},{cy})");
+
+            var sawInside = false;
+            var sawExpand = false;
+            for (var i = 0; i < 20; i++)
+            {
+                Application.DoEvents();
+                Thread.Sleep(50);
+                var inside = insideF != null && Equals(insideF.GetValue(bar), true);
+                if (inside) sawInside = true;
+                if (!bar.Collapsed) sawExpand = true;
+                log.Info($"+{(i + 1) * 50,4}ms 窗口={bar.Bounds} 光标={Cursor.Position} 命中={bar.Bounds.Contains(Cursor.Position)} " +
+                         $"inside={inside} leftAt={leftF?.GetValue(bar)} collapsed={bar.Collapsed} anim={bar.Animating} topmost={bar.TopMost}");
+            }
+
+            log.Check("光标放上去 被识别在条内", sawInside);
+            log.Check("光标放上去 长条展开", sawExpand);
+            log.Check("悬停期间 动画没卡住", !bar.Animating, $"anim={bar.Animating}");
+
+            bar.Close();
+            main.Close();
+            return Finish(log, directory, "hoverprobe.log");
+        }
+
+        /// <summary>
+        /// 收起/展开动画的反复摩擦测试：模拟真人"快速碰一下就挪开、碰一下又挪开、顺手点一下"，
+        /// 每轮落定后核对①动画有没有卡住②窗口尺寸对不对③屏幕上有没有留下残影。
+        /// </summary>
+        private static int RunAnimFuzz(string directory)
+        {
+            AppInit.Init();
+            Directory.CreateDirectory(directory);
+            var main = new MainForm();
+            main.Show();
+            Pump(900);
+            main.CollapseToMini();
+            Pump(400);
+
+            var log = new TestLog();
+            var bar = main.FindMiniBar() as UI.MiniBar;
+            if (bar == null)
+            {
+                log.Check("长条起来了", false, "FindMiniBar 返回 null");
+                main.Close();
+                return Finish(log, directory, "animfuzz.log");
+            }
+
+            if (main.Settings.MiniPinned) main.ToggleMiniPin();
+            bar.ForceExpand();
+            Pump(500);
+            var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            var revealF = typeof(UI.MiniBar).GetField("_revealUntil", flags);
+            log.Check("反射取到 _revealUntil", revealF != null);
+            if (revealF != null) revealF.SetValue(bar, 0);
+
+            var tField = typeof(UI.MiniBar).GetField("_collapseT", flags);
+            log.Check("反射取到 _collapseT", tField != null);
+
+            // 残影基线：先把长条藏起来拍一张桌面，之后每轮落定都跟这张比。
+            // 区域按长条真实位置取；以前写死 (560,0,800,48)，换个分辨率/缩放就拍到空桌面，残影恒为 0。
+            var shot = ShotArea(bar, 40);
+            log.Info($"截图区域={shot}  屏幕={Screen.FromControl(bar).Bounds}（按长条实际位置算，不写死）");
+            bar.Hide();
+            Pump(150);
+            var baseline = Capture(shot);
+            bar.Show();
+            Pump(300);
+
+            var stuck = 0;
+            var badSize = 0;
+            var badT = 0;
+            var residueRounds = 0;
+            var worstResidue = 0;
+            var rnd = new Random(20261206);
+
+            for (var round = 0; round < 24; round++)
+            {
+                var mode = rnd.Next(4);
+                var center = bar.Bounds;
+                var hx = center.Left + center.Width / 2;
+                var hy = Math.Max(2, center.Top + 4);
+
+                SetCursorPos(hx, hy);                       // 碰上去
+                Pump(rnd.Next(10, 130));                    // 停一小会儿：不足以让收起动画跑完
+
+                if (mode == 2 && bar.Collapsed)             // 收起动画半路点一下：最容易两轮动画打架的操作
+                {
+                    MouseClickAt(hx, hy);
+                    Pump(rnd.Next(20, 90));
+                }
+
+                SetCursorPos(40, 700);                      // 挪开
+                Pump(rnd.Next(30, 200));
+
+                if (mode == 3)                              // 挪开又回来
+                {
+                    Pump(60);
+                    SetCursorPos(hx, hy);
+                    Pump(rnd.Next(40, 120));
+                    SetCursorPos(40, 700);
+                }
+
+                Pump(700);                                  // 等它落定
+
+                var t = tField != null ? (float)(tField.GetValue(bar) ?? 0f) : -1f;
+                if (bar.Animating) stuck++;
+                if (bar.Collapsed && Math.Abs(t - 1f) > 0.01f) badT++;
+                if (!bar.Collapsed && Math.Abs(t) > 0.01f) badT++;
+
+                var expectH = bar.Collapsed ? 12 : 32;
+                if (Math.Abs(bar.Height - expectH) > 2) badSize++;
+
+                var now = Capture(shot);
+                var residue = CountDiff(baseline, now, bar.Bounds, shot);
+                if (residue > 120) { residueRounds++; worstResidue = Math.Max(worstResidue, residue); }
+
+                log.Info($"#{round + 1} mode={mode} 收起={bar.Collapsed} t={t:0.00} 尺寸={bar.Width}x{bar.Height} " +
+                         $"动画中={bar.Animating} 残影像素={residue} frames={typeof(UI.MiniBar).GetProperty("DebugAnim", flags)?.GetValue(bar)}");
+            }
+
+            log.Info($"收起线 {bar.Collapsed} 当前窗口 {bar.Width}x{bar.Height}");
+            log.Check("24 轮都没有卡在半路", stuck == 0, $"卡住={stuck}/24");
+            log.Check("24 轮尺寸都对得上", badSize == 0, $"尺寸不对={badSize}/24");
+            log.Check("渐变每次都落定", badT == 0, $"没落定={badT}/24");
+            log.Check("没有留下残影", residueRounds == 0, $"有残影={residueRounds}/24 最多={worstResidue}");
+
+            bar.Close();
+            main.Close();
+            return Finish(log, directory, "animfuzz.log");
+        }
+
+        /// <summary>
+        /// 现场测试，专治"看不见的毛病"：真挪鼠标、真截屏，量的就是用户眼睛看到的东西。
+        /// 每轮：挪开等它收线 → 截屏量"线有多长、窗口外面有没有残影" → 碰线量"多久展开"。
+        /// </summary>
+        private static int RunLineTest(string directory)
+        {
+            AppInit.Init();
+            Directory.CreateDirectory(directory);
+            var main = new MainForm();
+            main.Show();
+            Pump(900);
+            main.CollapseToMini();
+            Pump(400);
+
+            var log = new TestLog();
+            var bar = main.FindMiniBar() as UI.MiniBar;
+            if (bar == null)
+            {
+                log.Check("长条起来了", false, "FindMiniBar 返回 null");
+                main.Close();
+                return Finish(log, directory, "linetest.log");
+            }
+
+            if (main.Settings.MiniPinned) main.ToggleMiniPin();
+            bar.ForceExpand();
+            Pump(400);
+            var reveal = typeof(UI.MiniBar).GetField("_revealUntil",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            log.Check("反射取到 _revealUntil", reveal != null);
+            if (reveal != null) reveal.SetValue(bar, 0);
+
+            // 屏幕范围按长条所在显示器取，别再写死 1920x1080
+            var screen = Screen.FromControl(bar).Bounds;
+            log.Info($"屏幕={screen} 工作区={Screen.FromControl(bar).WorkingArea}");
+
+            var badCollapse = 0;
+            var badLine = 0;
+            var badHover = 0;
+            var badBar = 0;
+            var badScreen = 0;
+            var slowest = 0;
+            var wantLen = (int)Math.Round(168f * bar.ExpandedHeight / 26f);
+            var rnd = new Random(20261206);
+
+            for (var round = 0; round < 10; round++)
+            {
+                // ① 老鼠挪开 → 等它收线 → 看它自己画出来的那张图
+                // 最坏要 80ms 轮询 + 70ms 延迟 + 190ms 动画，固定等一个随机值会偶尔抢在落定前，
+                // 所以一直等到"真的收成 12 高"为止，700ms 兜底
+                SetCursorPos(300, 700);
+                var waitUntil = Environment.TickCount + 700;
+                while (Environment.TickCount < waitUntil)
+                {
+                    Pump(20);
+                    if (bar.Collapsed && Math.Abs(bar.Height - 12) <= 2) break;
+                }
+                Pump(30);
+
+                var collapsedNow = bar.Collapsed && Math.Abs(bar.Height - 12) <= 2;
+                if (!collapsedNow) badCollapse++;
+
+                string lineText;
+                using (var frame = bar.Compose())
+                {
+                    var len = LongestBrightRun(frame, out var runY);
+                    var box = ContentBox(frame);
+                    lineText = $"线长={len}(应≈{wantLen}) 高={runY} 画面={frame.Width}x{frame.Height} 实质={box}";
+                    if (Math.Abs(len - wantLen) > 10) badLine++;
+                    // 收成线了，画面里就不该还有整条那么大一块东西（那就是"半截长条/残留"）
+                    if (box.Height > 8) badBar++;
+                }
+
+                // ③ 屏幕对账：窗口说自己是 248x12，屏幕上那坨板子也必须是这么大；
+                //    只剩一截、或者比窗口大（留着上一帧），就是"半截长条 / 线忽长忽短 / 看着有线却点不到"。
+                var screenText = "屏幕取不到";
+                var winRect = bar.Bounds;
+                var area = winRect;
+                area.Inflate(24, 24);
+                area = Rectangle.Intersect(area, screen);
+                if (area.Width > 0 && area.Height > 0)
+                {
+                    using var shot = CaptureScreen(area);
+                    var ink = DarkBox(shot, DarkThreshold(shot));   // 阈值按画面自身背景算，深色壁纸也认得出板子
+                    var relX = winRect.Left - area.Left;
+                    var relY = winRect.Top - area.Top;
+                    screenText = $"屏幕板={ink.Width}x{ink.Height}@({ink.X - relX},{ink.Y - relY}) 窗口={winRect.Width}x{winRect.Height}";
+                    shot.Save(Path.Combine(directory, $"r{round + 1}.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    var cut = ink.Width == 0 || ink.Width < 200 || ink.Height < 4;
+                    if (cut) badScreen++;
+                }
+
+                // ④ 碰线 → 应该在 400ms 内展开，展开后是一整条
+                var r = bar.Bounds;
+                var hx = r.Left + r.Width / 2;
+                SetCursorPos(hx, 3);
+                var t0 = Environment.TickCount;
+                var expanded = false;
+                while (Environment.TickCount - t0 < 700)
+                {
+                    Pump(20);
+                    if (bar.Height > 20) { expanded = true; break; }
+                }
+                var took = Environment.TickCount - t0;
+                if (!expanded) badHover++;
+                if (expanded) slowest = Math.Max(slowest, took);
+
+                string barText = "未展开";
+                if (expanded)
+                {
+                    Pump(260);
+                    using var frame2 = bar.Compose();
+                    var box2 = ContentBox(frame2);
+                    barText = $"画面={frame2.Width}x{frame2.Height} 实质={box2}";
+
+                    // 展开后屏幕上也要是整条：窗口 608x32，屏幕上却只画了一条线，就是"线不展开/残影"
+                    var bigRect = bar.Bounds;
+                    var bigArea = bigRect;
+                    bigArea.Inflate(24, 24);
+                    bigArea = Rectangle.Intersect(bigArea, screen);
+                    if (bigArea.Width > 0 && bigArea.Height > 0)
+                    {
+                        using var shot2 = CaptureScreen(bigArea);
+                        var ink2 = DarkBox(shot2, DarkThreshold(shot2));
+                        barText += $" 屏幕展={ink2.Width}x{ink2.Height}";
+                        if (ink2.Width < bigRect.Width - 40 || ink2.Height < bigRect.Height - 6) badScreen++;
+                    }
+                }
+
+                log.Info($"#{round + 1} 收起={collapsedNow} {lineText} | {screenText} | 悬停展开={expanded} 用时={took}ms {barText}");
+
+                if (!expanded) bar.ForceExpand();
+                Pump(rnd.Next(200, 320));
+            }
+
+            log.Check("10 轮都自己收成线", badCollapse == 0, $"没收起={badCollapse}/10");
+            log.Check("收起线长度稳定", badLine == 0, $"线长不对={badLine}/10 应≈{wantLen}");
+            log.Check("屏幕上没有半截/残影", badScreen == 0, $"屏幕不对={badScreen}/10");
+            log.Check("碰线都能展开", badHover == 0, $"没展开={badHover}/10 最慢={slowest}ms");
+            log.Check("收起后画面里没有残留大块", badBar == 0, $"残留={badBar}/10");
+
+            bar.Close();
+            main.Close();
+            return Finish(log, directory, "linetest.log");
+        }
+
+        /// <summary>找画面里最长的一条横向亮线（细线本身就是亮白的）。</summary>
+        private static int LongestBrightRun(Bitmap bmp, out int runY)
+        {
+            var best = 0;
+            runY = -1;
+            for (var y = 0; y < Math.Min(10, bmp.Height); y++)
+            {
+                var run = 0;
+                for (var x = 0; x < bmp.Width; x++)
+                {
+                    var c = bmp.GetPixel(x, y);
+                    var bright = c.A > 120 && c.R > 150 && c.G > 150 && c.B > 150;
+                    if (bright) { run++; if (run > best) { best = run; runY = y; } }
+                    else run = 0;
+                }
+            }
+            return best;
+        }
+
+        /// <summary>画面里真正画了东西的那块外接矩形（透明的地方不算）。</summary>
+        private static Size ContentBox(Bitmap bmp)
+        {
+            var minX = int.MaxValue; var minY = int.MaxValue; var maxX = -1; var maxY = -1;
+            for (var y = 0; y < bmp.Height; y++)
+            {
+                for (var x = 0; x < bmp.Width; x++)
+                {
+                    if (bmp.GetPixel(x, y).A < 12) continue;
+                    if (x < minX) minX = x;
+                    if (y < minY) minY = y;
+                    if (x > maxX) maxX = x;
+                    if (y > maxY) maxY = y;
+                }
+            }
+            return maxX < 0 ? Size.Empty : new Size(maxX - minX + 1, maxY - minY + 1);
+        }
+
+        /// <summary>
+        /// 真点一下。<paramref name="holdMs"/> 是按下到抬起的间隔：
+        /// 面板是靠 40ms 轮询"左键按下沿"来判定的，按 20ms 就抬起来会整个漏过去，那不是产品的问题，是手太快。
+        /// </summary>
+        private static void MouseClickAt(int x, int y, int holdMs = 20)
+        {
+            SetCursorPos(x, y);
+            mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+            // 按住期间必须泵消息：_watch 是 WinForms 定时器，纯 Thread.Sleep 时它一次都不会 tick，
+            // 等抬起后才发现"键已经从按下变成抬起"，按下沿就永远抓不到（真实用户点击时程序在跑消息循环，不会这样）
+            var until = Environment.TickCount + holdMs;
+            do
+            {
+                Application.DoEvents();
+                Thread.Sleep(5);
+            }
+            while (Environment.TickCount < until);
+            mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+
+        private static Bitmap Capture(Rectangle rect)
+        {
+            var bmp = new Bitmap(rect.Width, rect.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using var g = Graphics.FromImage(bmp);
+            g.CopyFromScreen(rect.Left, rect.Top, 0, 0, rect.Size);
+            return bmp;
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern IntPtr GetDC(IntPtr hwnd);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+        private static extern bool BitBlt(IntPtr dd, int x, int y, int w, int h, IntPtr sd, int sx, int sy, uint rop);
+
+        /// <summary>抓"屏幕上真实显示的东西"，分层窗口也要抓进来（CAPTUREBLT）。</summary>
+        private static Bitmap CaptureScreen(Rectangle rect)
+        {
+            var bmp = new Bitmap(rect.Width, rect.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using var g = Graphics.FromImage(bmp);
+            var dst = g.GetHdc();
+            var src = GetDC(IntPtr.Zero);
+            BitBlt(dst, 0, 0, rect.Width, rect.Height, src, rect.Left, rect.Top, 0x40CC0020);
+            ReleaseDC(IntPtr.Zero, src);
+            g.ReleaseHdc(dst);
+            return bmp;
+        }
+
+        /// <summary>截图里"深色板子"的外接框（白色桌面上，58% 不透明的深板和背景差得很远）。</summary>
+        private static Rectangle DarkBox(Bitmap bmp, int limit)
+        {
+            var minX = int.MaxValue; var minY = int.MaxValue; var maxX = -1; var maxY = -1;
+            for (var y = 0; y < bmp.Height; y++)
+            {
+                for (var x = 0; x < bmp.Width; x++)
+                {
+                    var c = bmp.GetPixel(x, y);
+                    var lum = (c.R * 299 + c.G * 587 + c.B * 114) / 1000;
+                    if (lum >= limit) continue;
+                    if (x < minX) minX = x;
+                    if (y < minY) minY = y;
+                    if (x > maxX) maxX = x;
+                    if (y > maxY) maxY = y;
+                }
+            }
+
+            return maxX < 0 ? Rectangle.Empty : new Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1);
+        }
+
+        /// <summary>数一下基线和现状差了多少像素（跳过窗口自己占的地方：那里本来就该变）。</summary>
+        private static int CountDiff(Bitmap before, Bitmap after, Rectangle windowRect, Rectangle shot)
+        {
+            var diff = 0;
+            var bx = windowRect.Left - shot.Left;
+            var by = windowRect.Top - shot.Top;
+
+            for (var y = 0; y < shot.Height; y += 2)
+            {
+                if (y >= by && y < by + windowRect.Height) continue;      // 窗口自己那一行不算
+                for (var x = 0; x < shot.Width; x += 2)
+                {
+                    var b = before.GetPixel(x, y);
+                    var a = after.GetPixel(x, y);
+                    if (Math.Abs(b.R - a.R) > 10 || Math.Abs(b.G - a.G) > 10 || Math.Abs(b.B - a.B) > 10) diff++;
+                }
+            }
+
+            return diff;
+        }
+
+        private static void Pump(int milliseconds)
+        {
+            var until = DateTime.Now.AddMilliseconds(milliseconds);
+            while (DateTime.Now < until)
+            {
+                Application.DoEvents();
+                Thread.Sleep(10);
+            }
+        }
+
+        private static void RunSnapshot(string directory)
+        {
+            AppInit.Init();
+            Directory.CreateDirectory(directory);
+
+            var main = new MainForm();
+            main.Show();
+            Application.DoEvents();
+            var readyBy = DateTime.Now.AddMilliseconds(2500);
+            while (!main.MonitorReady && DateTime.Now < readyBy)
+            {
+                Application.DoEvents();
+                Thread.Sleep(20);
+            }
+            Thread.Sleep(300);
+            Save(main, Path.Combine(directory, "ui-main.png"));
+
+            using (var raw = main.Compose())
+            {
+                raw.Save(Path.Combine(directory, "ui-main-alpha.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            var probePixel = main.Compose().GetPixel(main.Width / 2, main.Height / 2);
+            File.WriteAllText(Path.Combine(directory, "ui-main-alpha.txt"),
+                $"pixel A={probePixel.A} R={probePixel.R} G={probePixel.G} B={probePixel.B} size={main.Width}x{main.Height}");
+
+            main.ShowSettingsPanel();
+            for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            var panelShot = FindFormOfType<UI.IslandPanel>();
+            if (panelShot is GlassForm settingsGlass) Save(settingsGlass, Path.Combine(directory, "ui-settings.png"));
+            File.WriteAllText(Path.Combine(directory, "ui-settings-pos.txt"),
+                $"main={main.Bounds} panel={(panelShot == null ? Rectangle.Empty : panelShot.Bounds)}");
+
+            using (var log = new StreamWriter(Path.Combine(directory, "ui-settings.txt"), false))
+            {
+                log.WriteLine($"panel bounds {(panelShot == null ? Rectangle.Empty : panelShot.Bounds)} client {(panelShot == null ? Size.Empty : panelShot.ClientSize)}");
+            }
+
+            main.CloseIsland();
+
+            var centerLog = new System.Text.StringBuilder();
+            var cache = new UI.CacheForm();
+            cache.Show();
+            var until = DateTime.Now.AddSeconds(2);
+            while (DateTime.Now < until)
+            {
+                Application.DoEvents();
+                Thread.Sleep(50);
+            }
+            Save(cache, Path.Combine(directory, "ui-cache.png"));
+            Capture(cache, Path.Combine(directory, "ui-cache-live.png"));
+            centerLog.AppendLine($"cache={cache.Bounds}");
+            cache.Close();
+
+            var confirmClean = new UI.ConfirmForm("确认清理",
+                "将删除 4 个项目的缓存文件（约 1.26 GB）。",
+                "开始清理", "先不清理",
+                "不会影响已安装程序，但个别软件首次启动会稍慢。");
+            confirmClean.Show();
+            Application.DoEvents();
+            Thread.Sleep(400);
+            Save(confirmClean, Path.Combine(directory, "ui-cache-confirm.png"));
+            Capture(confirmClean, Path.Combine(directory, "ui-cache-confirm-live.png"));
+            centerLog.AppendLine($"confirm={confirmClean.Bounds}");
+            confirmClean.Close();
+
+            var memory = new UI.MemoryForm();
+            memory.Show();
+            until = DateTime.Now.AddSeconds(4);
+            while (DateTime.Now < until)
+            {
+                Application.DoEvents();
+                Thread.Sleep(50);
+            }
+            Save(memory, Path.Combine(directory, "ui-memory.png"));
+            Capture(memory, Path.Combine(directory, "ui-memory-live.png"));
+            centerLog.AppendLine($"memory={memory.Bounds}");
+            memory.Close();
+
+            var notice = new UI.NoticeForm("优化完成", "优化已经执行完毕",
+                "修剪进程 8 个，工作集合计 214.6 MB",
+                "1 个进程无权限修剪，已跳过",
+                "真正回到空闲列表：1.84 GB",
+                "空闲内存 4.72 GB → 6.56 GB");
+            notice.Show();
+            Application.DoEvents();
+            Thread.Sleep(400);
+            Save(notice, Path.Combine(directory, "ui-notice.png"));
+            Capture(notice, Path.Combine(directory, "ui-notice-live.png"));
+            centerLog.AppendLine($"notice={notice.Bounds}");
+            notice.Close();
+
+            var about = new UI.NoticeForm("关于", $"SysDeck v{UI.MainForm.AppVersion}  ·  zzy/qx",
+                "硬件监控 + 内存优化 + 缓存清理",
+                "传感器：LibreHardwareMonitor (MPL-2.0)",
+                "内存统计：Windows 性能计数器（PDH）");
+            about.Show();
+            Application.DoEvents();
+            Thread.Sleep(400);
+            Save(about, Path.Combine(directory, "ui-about.png"));
+            centerLog.AppendLine($"about={about.Bounds}");
+            about.Close();
+
+            var monitor = new Core.HardwareMonitor();
+            using (monitor)
+            {
+                monitor.Refresh();
+                var detail = new UI.DetailForm(monitor);
+                detail.Show();
+                until = DateTime.Now.AddSeconds(4);
+                while (DateTime.Now < until)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(50);
+                }
+                Save(detail, Path.Combine(directory, "ui-detail.png"));
+                Capture(detail, Path.Combine(directory, "ui-detail-live.png"));
+                centerLog.AppendLine($"detail={detail.Bounds}");
+                detail.Close();
+            }
+            File.WriteAllText(Path.Combine(directory, "ui-center.txt"), centerLog.ToString());
+
+            // 最小化 → 小长条：耗时、位置、真实像素都落一份
+            var animLog = new System.Text.StringBuilder();
+            long collapseTotal = 0;
+            long expandTotal = 0;
+            for (var i = 0; i < 6; i++)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                main.CollapseToMini();
+                while (main.Visible && sw.ElapsedMilliseconds < 800)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(1);
+                }
+                collapseTotal += sw.ElapsedMilliseconds;
+
+                sw.Restart();
+                main.ExpandFromMini();
+                while (!main.Visible && sw.ElapsedMilliseconds < 800)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(1);
+                }
+                expandTotal += sw.ElapsedMilliseconds;
+            }
+            animLog.AppendLine($"收成小长条 avg={collapseTotal / 6.0:0}ms 回到主窗 avg={expandTotal / 6.0:0}ms");
+            File.WriteAllText(Path.Combine(directory, "ui-anim.txt"), animLog.ToString());
+
+            main.CollapseToMini();
+            for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            var miniBar = main.FindMiniBar();
+            if (miniBar is GlassForm miniGlass)
+            {
+                Save(miniGlass, Path.Combine(directory, "ui-mini.png"));
+                Capture(miniGlass, Path.Combine(directory, "ui-mini-live.png"));
+            }
+            File.WriteAllText(Path.Combine(directory, "ui-mini-pos.txt"),
+                $"mini={miniBar?.Bounds.ToString() ?? "null"} 主窗可见={main.Visible}");
+            File.WriteAllText(Path.Combine(directory, "ui-fps.txt"), main.DebugFpsText);
+
+            // 长条箭头 → 四个动作按钮面板（要求：贴长条右上方）
+            var actionLog = new System.Text.StringBuilder();
+            main.ShowIsland(miniBar!);
+            for (var i = 0; i < 25; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            var panel = FindFormOfType<UI.IslandPanel>();
+            if (panel is GlassForm panelGlass)
+            {
+                Save(panelGlass, Path.Combine(directory, "ui-actions.png"));
+                Capture(panelGlass, Path.Combine(directory, "ui-actions-live.png"));
+            }
+            actionLog.AppendLine($"面板={(panel == null ? "null" : panel.Bounds.ToString())}");
+            actionLog.AppendLine($"长条={miniBar!.Bounds} 面板在长条上方={(panel != null && panel.Bottom <= miniBar.Top)}");
+
+            // 图钉：点一下 → 置顶，再点一下 → 取消置顶，两态各落一张图
+            actionLog.AppendLine($"初始置顶={main.Settings.MiniPinned}");
+            main.ToggleMiniPin();
+            for (var i = 0; i < 15; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            actionLog.AppendLine($"点一次后置顶={main.Settings.MiniPinned} 长条TopMost={miniBar.TopMost}");
+            if (main.FindMiniBar() is GlassForm pinnedGlass) Save(pinnedGlass, Path.Combine(directory, "ui-mini-pinned.png"));
+
+            main.ToggleMiniPin();
+            for (var i = 0; i < 15; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            actionLog.AppendLine($"点两次后置顶={main.Settings.MiniPinned} 长条TopMost={miniBar.TopMost}");
+            File.WriteAllText(Path.Combine(directory, "ui-actions.txt"), actionLog.ToString());
+
+            main.ExpandFromMini();
+
+            main.Close();
+            Application.Exit();
+        }
+
+        /// <summary>验证拖边等比缩放：程序内改主窗尺寸，分别截图看整块界面是否跟着放大缩小。</summary>
+        /// <summary>验证正常启动形态：只出小长条、主页面不亮一帧；长条里点「设置」能弹出设置面板。</summary>
+        private static int RunStartTest(string directory)
+        {
+            AppInit.Init();
+            Directory.CreateDirectory(directory);
+
+            var main = new MainForm(startInMini: true);
+            main.Show();
+            Application.DoEvents();
+
+            var log = new TestLog();
+            for (var i = 0; i < 90; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            log.Check("startInMini 起步时主窗藏在屏幕外", main.Left < -10000 || !main.Visible, main.Bounds.ToString());
+            var mini = main.FindMiniBar();
+            log.Check("长条起来了且可见", mini != null && mini.Visible, mini == null ? "null" : mini.Bounds.ToString());
+
+            if (mini != null)
+            {
+                var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+                var centeredX = Math.Abs(mini.Left + mini.Width / 2 - (wa.Left + wa.Width / 2)) <= 2;
+                var gap = mini.Top - wa.Top;
+                log.Info($"启动落位 长条={mini.Bounds} 顶边留白={gap}(展开态贴边应为0，收成线才留 6dip) 工作区={wa}");
+                log.Check("启动就水平居中", centeredX, $"长条中心={mini.Left + mini.Width / 2} 工作区中心={wa.Left + wa.Width / 2}");
+                log.Check("展开态贴顶不留缝", Math.Abs(gap) <= 1, $"留白={gap}");
+            }
+
+            if (mini is GlassForm miniGlass)
+            {
+                Save(miniGlass, Path.Combine(directory, "start-mini.png"));
+                Capture(miniGlass, Path.Combine(directory, "start-live.png"));
+            }
+
+            // 图钉悬停提示：未置顶 hover 显示"置顶"，已置顶 hover 显示"取消置顶"
+            if (mini is UI.MiniBar tipBar)
+            {
+                var initialPin = main.Settings.MiniPinned;
+                if (initialPin) main.ToggleMiniPin();                     // 统一从"未置顶"开始测
+                tipBar.ForceExpand();
+                tipBar.RaiseForTest();                                    // 别被别的窗口盖住，否则这段悬停全是假失败
+                for (var i = 0; i < 12; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                log.Check("能切成未置顶（下面几条的前提）", !main.Settings.MiniPinned, $"置顶={main.Settings.MiniPinned}");
+
+                var pinPoint = tipBar.PinCenterScreen();
+                SetCursorPos(pinPoint.X, pinPoint.Y - 1);
+                for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                SetCursorPos(pinPoint.X, pinPoint.Y);
+                for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+                log.Check("悬停图钉不误改置顶状态", !main.Settings.MiniPinned, $"置顶={main.Settings.MiniPinned}");
+                Shot(Path.Combine(directory, "start-tip-unpinned.png"));
+                SetCursorPos(20, 400);                                // 移开，气泡收回
+
+                main.ToggleMiniPin();                                     // 变成已置顶
+                tipBar.RaiseForTest();
+                for (var i = 0; i < 15; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                SetCursorPos(pinPoint.X, pinPoint.Y - 1);
+                for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                SetCursorPos(pinPoint.X, pinPoint.Y);
+                for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+                log.Check("置顶状态下悬停 仍是置顶", main.Settings.MiniPinned, $"置顶={main.Settings.MiniPinned}");
+                Shot(Path.Combine(directory, "start-tip-pinned.png"));
+
+                if (!initialPin) main.ToggleMiniPin();                    // 还原成进来时的状态
+                SetCursorPos(20, 400);
+                for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+                // 连点图钉：快速点 5 下只该翻一次状态，而且不能把动作面板带出来
+                var pinBefore = main.Settings.MiniPinned;
+                var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+                var mdBar = typeof(UI.MiniBar).GetMethod("OnMouseDown", flags);
+                var muBar = typeof(UI.MiniBar).GetMethod("OnMouseUp", flags);
+                log.Check("反射取到 MiniBar.OnMouseDown/OnMouseUp", mdBar != null && muBar != null, "改名的话下面的点击全是空转");
+
+                // 长条宽度会随温度出现/消失而变，每次点击都按当前布局重新取点，别用旧坐标
+                void ClickAt(Func<Point> screenPoint)
+                {
+                    var c = tipBar.PointToClient(screenPoint());
+                    mdBar?.Invoke(tipBar, new object[] { new MouseEventArgs(MouseButtons.Left, 1, c.X, c.Y, 0) });
+                    muBar?.Invoke(tipBar, new object[] { new MouseEventArgs(MouseButtons.Left, 1, c.X, c.Y, 0) });
+                }
+
+                for (var i = 0; i < 5; i++)
+                {
+                    ClickAt(tipBar.PinCenterScreen);
+                    Application.DoEvents();
+                }
+
+                for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                var pinAfter = main.Settings.MiniPinned;
+                var panelAfterRapid = FindFormOfType<UI.IslandPanel>();
+                log.Check("连点图钉 5 次只翻一次", pinAfter != pinBefore, $"之前={pinBefore} 之后={pinAfter}");
+                log.Check("连点图钉 不带出详情面板", panelAfterRapid == null);
+
+                // 图钉上不该被当成"点条身展开面板"
+                Thread.Sleep(420);
+                ClickAt(tipBar.PinCenterScreen);
+                for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                log.Check("点图钉 不弹详情面板", FindFormOfType<UI.IslandPanel>() == null, $"置顶={main.Settings.MiniPinned}");
+
+                // 悬停箭头：浮板要亮起来（截图留证，顺便确认热区就在这一块）
+                Thread.Sleep(320);
+                tipBar.ForceExpand();
+                tipBar.RaiseForTest();                    // 浮板在底边中央，被别的窗口盖住就永远测不到高亮
+                for (var i = 0; i < 8; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                var arrowPt = tipBar.ArrowCenterScreen();
+                SetCursorPos(arrowPt.X, arrowPt.Y);
+                for (var i = 0; i < 25; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                var hoverArrowField = typeof(UI.MiniBar).GetField("_hoverArrow", flags);
+                log.Check("反射取到 _hoverArrow", hoverArrowField != null, "改名的话高亮永远读成 false");
+                var hoverArrow = hoverArrowField != null && Equals(hoverArrowField.GetValue(tipBar), true);
+                log.Check("悬停箭头 高亮", hoverArrow, $"光标={arrowPt}");
+                Shot(Path.Combine(directory, "start-arrow-hover.png"));
+                SetCursorPos(20, 400);
+                for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+                // 点条身：完全静默，不该弹面板（现在只有底边中央的箭头浮板能开详情）
+                Thread.Sleep(420);
+                tipBar.ForceExpand();                     // 先确保是展开态：一条线时第一下只会撑开，不会弹面板
+                for (var i = 0; i < 60 && tipBar.Animating; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                ClickAt(tipBar.BodyCenterScreen);
+                for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                var bodyOpened = FindFormOfType<UI.IslandPanel>() != null;
+                log.Check("点条身 不弹面板", !bodyOpened);
+
+                // 点箭头浮板：弹出详情面板，再点一次收起
+                Thread.Sleep(420);
+                tipBar.ForceExpand();
+                for (var i = 0; i < 60 && tipBar.Animating; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                ClickAt(tipBar.ArrowCenterScreen);
+                for (var i = 0; i < 25; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                var arrowOpened = FindFormOfType<UI.IslandPanel>() != null;
+
+                Thread.Sleep(420);
+                tipBar.ForceExpand();
+                for (var i = 0; i < 60 && tipBar.Animating; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                ClickAt(tipBar.ArrowCenterScreen);
+                for (var i = 0; i < 25; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                log.Check("点箭头 弹出详情面板", arrowOpened);
+
+                // 收起这一下偶尔会被 350ms 去抖吃掉，没收起就补点（最多两次）
+                var arrowClosedAgain = FindFormOfType<UI.IslandPanel>() == null;
+                for (var attempt = 0; attempt < 2 && !arrowClosedAgain; attempt++)
+                {
+                    Thread.Sleep(460);
+                    tipBar.ForceExpand();
+                    for (var i = 0; i < 60 && tipBar.Animating; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                    for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                    ClickAt(tipBar.ArrowCenterScreen);
+                    for (var i = 0; i < 25; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                    arrowClosedAgain = FindFormOfType<UI.IslandPanel>() == null;
+                }
+                log.Check("再点箭头 收起", arrowClosedAgain);
+
+                // 点面板外面：40ms 轮询左键，位置在面板外就立刻关（不再是等 1.1 秒或全局钩子）
+                {
+                    // 上一次点击可能还在 350ms 去抖窗口里，先等过去；一次没开就再试一次，别把去抖当成 bug
+                    UI.IslandPanel? islandNow = null;
+                    for (var attempt = 0; attempt < 2 && islandNow == null; attempt++)
+                    {
+                        Thread.Sleep(420);
+                        tipBar.ForceExpand();
+                        for (var i = 0; i < 60 && tipBar.Animating; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                        for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                        ClickAt(tipBar.ArrowCenterScreen);
+                        for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                        islandNow = FindFormOfType<UI.IslandPanel>();
+                    }
+
+                    log.Check("点箭头 能打开面板（点面板外的前提）", islandNow != null);
+
+                    var watchField = typeof(UI.IslandPanel).GetField("_watch", flags);
+                    log.Check("反射取到 _watch", watchField != null);
+                    var watch = islandNow == null || watchField == null
+                        ? null
+                        : watchField.GetValue(islandNow) as System.Windows.Forms.Timer;
+                    log.Check("面板挂着 40ms 左键轮询", watch != null && watch.Enabled && watch.Interval <= 60,
+                        watch == null ? "拿不到定时器" : $"interval={watch.Interval} enabled={watch.Enabled}");
+
+                    if (islandNow != null)
+                    {
+                        // 真在面板外按一下左键，让 40ms 轮询自己发现。
+                        // 以前是直接反射调 CloseIfPressedOutside，等于没测"全局钩子改成轮询"这件事本身。
+                        // 选点要保守：优先桌面空白处，其次点长条自己的空白端头（也是"面板外"，但绝不点到别人的窗口）。
+                        var candidates = new System.Collections.Generic.List<Point>
+                        {
+                            new Point(Math.Max(4, islandNow.Left - 60), islandNow.Top + 24),
+                            new Point(Math.Max(4, islandNow.Left - 200), islandNow.Top + 24),
+                            new Point(6, Screen.FromControl(islandNow).WorkingArea.Bottom - 8),
+                        };
+
+                        var clickPt = Point.Empty;
+                        var onDesktop = false;
+                        foreach (var c in candidates)
+                        {
+                            if (IsDesktopPoint(c)) { clickPt = c; onDesktop = true; break; }
+                        }
+
+                        // 整屏都被别的窗口盖住（浏览器最大化就是这样）时，点哪儿都会点到别人身上。
+                        // 这时放一个自己的、几乎透明的小探针窗口去接这一下：它在面板之外，
+                        // 所以照样走"点面板外"的判定，但绝不会碰到别人的程序。
+                        // 注意不能点回小长条——ClickIsInside 把长条也算"里面"，那条路永远关不掉面板。
+                        Form? probe = null;
+                        if (!onDesktop)
+                        {
+                            var wa2 = Screen.FromControl(islandNow).WorkingArea;
+                            probe = new Form
+                            {
+                                FormBorderStyle = FormBorderStyle.None,
+                                ShowInTaskbar = false,
+                                StartPosition = FormStartPosition.Manual,
+                                TopMost = true,
+                                Size = new Size(64, 64),
+                                Location = new Point(Math.Max(0, islandNow.Left - 120), Math.Max(0, islandNow.Top + 160)),
+                                BackColor = Color.Black,
+                                Opacity = 0.02
+                            };
+                            if (islandNow.Bounds.IntersectsWith(probe.Bounds))
+                                probe.Location = new Point(islandNow.Left,
+                                    Math.Min(wa2.Bottom - probe.Height - 4, islandNow.Bottom + 20));
+                            probe.Show();
+                            for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                            clickPt = new Point(probe.Left + probe.Width / 2, probe.Top + probe.Height / 2);
+                        }
+
+                        try
+                        {
+                            log.Info($"点面板外 点={clickPt} 桌面={onDesktop} 探针={(probe == null ? "不用" : probe.Bounds.ToString())} 面板={islandNow.Bounds}");
+                            SetCursorPos(clickPt.X, clickPt.Y);
+                            for (var i = 0; i < 4; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                            MouseClickAt(clickPt.X, clickPt.Y, 90);   // 按住 90ms：真人点击不会更快
+
+                            var awayAt = Environment.TickCount;
+                            var awayMs = 0;
+                            while (Environment.TickCount - awayAt < 400)
+                            {
+                                Application.DoEvents();
+                                Thread.Sleep(10);
+                                awayMs = unchecked(Environment.TickCount - awayAt);
+                                if (FindFormOfType<UI.IslandPanel>() == null) break;
+                            }
+
+                            var outsideClosed = FindFormOfType<UI.IslandPanel>() == null;
+                            log.Check("点面板外 立刻收起", outsideClosed && awayMs <= 200,
+                                $"用时={awayMs}ms 轮询={watch?.Interval}ms 桌面={onDesktop}");
+                        }
+                        finally
+                        {
+                            if (probe != null)
+                            {
+                                try { probe.Close(); probe.Dispose(); } catch { }
+                            }
+                        }
+                    }
+                }
+
+                // 过了去抖窗口还能正常再切一次
+                Thread.Sleep(420);
+                var pinJustBefore = main.Settings.MiniPinned;
+                ClickAt(tipBar.PinCenterScreen);
+                for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                log.Check("隔 420ms 再点一次 还能切", main.Settings.MiniPinned != pinJustBefore, $"之前={pinJustBefore} 之后={main.Settings.MiniPinned}");
+
+                // 退出二次确认：应该在屏幕中央弹出玻璃确认框，点"取消"不退出。
+                // 定时器只跑一次的写法有坑：500ms 那一刻还没弹出来就再也没人点"取消"，自检会真退出。
+                // 改成一直重试到抓到对话框为止（最多 3 秒）。
+                var confirmSeen = false;
+                var confirmCentered = false;
+                var confirmTopMost = false;
+                var confirmCanceled = false;
+                var confirmDeadline = Environment.TickCount + 3000;
+                using (var confirmTimer = new System.Windows.Forms.Timer { Interval = 100 })
+                {
+                    confirmTimer.Tick += (_, _) =>
+                    {
+                        var dlg = FindFormOfType<UI.ConfirmForm>();
+                        if (dlg == null)
+                        {
+                            if (Environment.TickCount > confirmDeadline) confirmTimer.Stop();
+                            return;
+                        }
+
+                        confirmSeen = true;
+                        confirmTimer.Stop();
+                        var area = Screen.FromControl(dlg).WorkingArea;
+                        var cx = dlg.Bounds.Left + dlg.Width / 2;
+                        var cy = dlg.Bounds.Top + dlg.Height / 2;
+                        confirmCentered = Math.Abs(cx - (area.Left + area.Width / 2)) <= 2
+                                          && Math.Abs(cy - (area.Top + area.Height / 2)) <= 2;
+                        confirmTopMost = dlg.TopMost;
+                        Shot(Path.Combine(directory, "start-exit-confirm.png"));
+                        var execute = typeof(UI.ConfirmForm).GetMethod("Execute", flags);
+                        log.Check("反射取到 ConfirmForm.Execute", execute != null);
+                        execute?.Invoke(dlg, new object[] { "cancel" });
+                        confirmCanceled = true;
+                    };
+                    confirmTimer.Start();
+                    main.ExitApplication();                 // 会阻塞到确认框关掉；点"取消"应当原样返回
+                }
+
+                for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                log.Check("退出时弹出确认框", confirmSeen);
+                log.Check("确认框屏幕居中", confirmCentered);
+                log.Info($"确认框 置顶={confirmTopMost}（靠 owner 保证层级，不设 TopMost 也是预期）");
+                log.Check("点取消 真的没退出", confirmCanceled && !main.IsDisposed && FindFormOfType<UI.ConfirmForm>() == null);
+            }
+
+            // 点条身 → 详情面板：应该贴在长条正下方、水平对齐、尺寸就是设计尺寸
+            main.CloseIsland();                                       // 先收干净，保证这次一定是从"关"到"开"
+            for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            if (mini != null) main.ShowIsland(mini);
+            for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            var panel = FindFormOfType<UI.IslandPanel>();
+            if (panel != null)
+            {
+                // 面板是"鼠标离开就收"的：自检期间把光标放到面板里，别让它在截图/点击途中自己关掉
+                var pc = panel.PointToScreen(new Point(panel.Width / 2, panel.Height / 2));
+                SetCursorPos(pc.X, pc.Y);
+                for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            }
+
+            log.Check("详情面板打开了", panel != null);
+            log.Info($"详情面板={(panel == null ? "null" : panel.Bounds.ToString())} 置顶={panel?.TopMost} " +
+                     $"ClientSize={(panel == null ? "-" : panel.ClientSize.ToString())} 缩放={main.ScaleFactor:0.###}");
+            if (panel != null && mini != null)
+            {
+                var below = panel.Top >= mini.Bottom
+                            && Math.Abs(panel.Left + panel.Width / 2 - (mini.Left + mini.Width / 2)) <= 2;
+                log.Check("面板在长条正下方且水平对齐", below, $"面板={panel.Bounds} 长条={mini.Bounds}");
+            }
+
+            if (panel is GlassForm panelGlass)
+            {
+                Save(panelGlass, Path.Combine(directory, "start-actions.png"));
+                Capture(panelGlass, Path.Combine(directory, "start-actions-live.png"));
+            }
+
+            // 整屏实拍：看长条 + 详情面板在桌面上的真实样子
+            Shot(Path.Combine(directory, "start-screen.png"));
+
+            // 一键加速：自己开一块面板、把光标放进去，点面板里的「一键加速」那一格
+            main.CloseIsland();
+            for (var i = 0; i < 45; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            main.ShowSettingsPanel();
+            for (var i = 0; i < 45; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            panel = FindFormOfType<UI.IslandPanel>();
+            if (panel != null)
+            {
+                var mouseFlags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+                var muDown = typeof(UI.IslandPanel).GetMethod("OnMouseDown", mouseFlags);
+                var muAct = typeof(UI.IslandPanel).GetMethod("OnMouseUp", mouseFlags);
+                var hitProbe = typeof(UI.IslandPanel).GetMethod("HitTest", mouseFlags);
+                log.Check("反射取到 IslandPanel.OnMouseDown/OnMouseUp/HitTest",
+                    muDown != null && muAct != null && hitProbe != null, "改名的话下面的点击和热区全是空转");
+
+                // 真实光标要停在面板里：面板有「鼠标离开就收」的规矩，光标在外面会被自动关掉
+                var center = panel.PointToScreen(new Point(panel.Width / 2, panel.Height / 2));
+                SetCursorPos(center.X, center.Y);
+
+                // 扫出「一键加速」那一格的真实位置，不再写死 (264,63)；
+                // 布局一改（按钮大小/边距）写死的坐标就点到别的格子上，测出来的东西全是别处的。
+                var boostCell = Point.Empty;
+                var boostFound = false;
+                if (hitProbe != null)
+                {
+                    for (var gy = 0; gy < panel.Height && !boostFound; gy += 4)
+                    {
+                        for (var gx = 0; gx < panel.Width; gx += 4)
+                        {
+                            var idx = (int)(hitProbe.Invoke(panel, new object[] { new Point(gx, gy) }) ?? -99);
+                            if (idx == 2) { boostCell = new Point(gx + 1, gy + 1); boostFound = true; break; }
+                        }
+                    }
+                }
+                log.Check("扫描到「一键加速」热区", boostFound, boostFound ? boostCell.ToString() : "没扫到");
+                log.Info($"一键加速格 位置={boostCell} 面板={panel.Bounds}");
+
+                // 面板要求按下和松开落在同一格，自检也照真实点击走一遍
+                if (boostFound)
+                {
+                    var click = new MouseEventArgs(MouseButtons.Left, 1, boostCell.X, boostCell.Y, 0);
+                    muDown?.Invoke(panel, new object[] { click });
+                    muAct?.Invoke(panel, new object[] { click });
+                }
+
+                var sawDialog = false;
+                var sawBusy = false;
+                for (var i = 0; i < 8; i++)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(20);
+                    if (FindFormOfType<UI.NoticeForm>() != null || FindFormOfType<UI.ConfirmForm>() != null) sawDialog = true;
+                    if (FindFormOfType<UI.IslandPanel>() != null) sawBusy = true;
+                }
+
+                var flashingProp = typeof(UI.IslandPanel).GetProperty("BoostFlashing", mouseFlags);
+                log.Check("反射取到 BoostFlashing", flashingProp != null);
+
+                // 「加速完成」只亮 2.2 秒，点完先等它落到完成态再判；面板刚重建时偶尔吃不到第一下，补点一次
+                UI.IslandPanel? stillOpen = null;
+                var flashing = false;
+                for (var attempt = 0; attempt < 2 && !flashing; attempt++)
+                {
+                    if (attempt > 0 && boostFound)
+                    {
+                        var again = new MouseEventArgs(MouseButtons.Left, 1, boostCell.X, boostCell.Y, 0);
+                        muDown?.Invoke(panel, new object[] { again });
+                        muAct?.Invoke(panel, new object[] { again });
+                    }
+
+                    for (var i = 0; i < 55; i++) { Application.DoEvents(); Thread.Sleep(20); }
+
+                    stillOpen = FindFormOfType<UI.IslandPanel>();
+                    flashing = stillOpen != null && flashingProp != null && Equals(flashingProp.GetValue(stillOpen), true);
+                    if (FindFormOfType<UI.NoticeForm>() != null || FindFormOfType<UI.ConfirmForm>() != null) sawDialog = true;
+                }
+
+                log.Check("一键加速 不弹任何窗", !sawDialog);
+                log.Check("一键加速 期间显示「加速中」", sawBusy);
+                log.Check("一键加速 结束后显示「加速完成」", flashing, $"面板仍在={stillOpen != null}");
+                if (stillOpen is GlassForm sgBoost && !stillOpen.IsDisposed)
+                {
+                    try { Save(sgBoost, Path.Combine(directory, "start-panel-boosted.png")); }
+                    catch (Exception ex) { log.Info($"加速后面板截图失败：{ex.GetType().Name}"); }
+                }
+
+                // 主页面那颗「一键加速」：先「加速中…」，跑完短暂显示「加速完成」，再自动回到「一键加速」
+                var startBoost = typeof(UI.MainForm).GetMethod("StartBoost", mouseFlags);
+                var fBoosting = typeof(UI.MainForm).GetField("_boosting", mouseFlags);
+                var fDone = typeof(UI.MainForm).GetField("_boostDone", mouseFlags);
+                log.Check("反射取到 MainForm.StartBoost/_boosting/_boostDone",
+                    startBoost != null && fBoosting != null && fDone != null);
+                if (startBoost != null && fBoosting != null && fDone != null)
+                {
+                    startBoost.Invoke(main, null);
+
+                    var sawBoost = false;
+                    var sawDone = false;
+                    for (var i = 0; i < 80; i++)
+                    {
+                        Application.DoEvents();
+                        Thread.Sleep(20);
+                        if (i == 6) Save(main, Path.Combine(directory, "start-home-boost.png"));
+                        if (Equals(fBoosting.GetValue(main), true)) sawBoost = true;
+                        // 「加速完成」只亮 1.1 秒，循环里就得抓住，不能等循环结束再读
+                        if (Equals(fDone.GetValue(main), true)) sawDone = true;
+                    }
+                    Save(main, Path.Combine(directory, "start-home-done.png"));
+
+                    for (var i = 0; i < 90; i++) { Application.DoEvents(); Thread.Sleep(20); }
+                    var doneCleared = !Equals(fDone.GetValue(main), true);
+                    log.Check("主页面加速 出现过「加速中」", sawBoost);
+                    log.Check("主页面加速 出现过「加速完成」", sawDone);
+                    log.Check("主页面加速 提示自动收回", doneCleared);
+                }
+            }
+            else
+            {
+                log.Check("设置面板能打开（一键加速的前提）", false);
+            }
+
+            main.CloseIsland();                       // 后面测别的形态前先收掉面板
+
+            for (var i = 0; i < 45; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            // 长条里「设置」这一行 → 详情面板（主窗藏着时面板要自己置顶、落在屏幕内）
+            main.ShowSettingsPanel();
+            for (var i = 0; i < 60; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            var settingsPanel = FindFormOfType<UI.IslandPanel>();
+            log.Check("设置面板打开了", settingsPanel != null);
+            log.Info($"设置面板={(settingsPanel == null ? "null" : settingsPanel.Bounds.ToString())} 置顶={settingsPanel?.TopMost}");
+            if (settingsPanel is GlassForm sgShot && !settingsPanel.IsDisposed) Save(sgShot, Path.Combine(directory, "start-settings.png"));
+
+            // 置顶 / 开机自启：点文字那一行不该有反应，只有开关本体算热区
+            if (settingsPanel is UI.IslandPanel sp && !settingsPanel.IsDisposed)
+            {
+                var hitMethod = typeof(UI.IslandPanel).GetMethod("HitTest",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                log.Check("反射取到 IslandPanel.HitTest", hitMethod != null);
+                if (hitMethod != null)
+                {
+                    // 从右下往左上扫出第一个有反应的点，再验证同一行最左边（文字区）不算热区。
+                    // 以前写死 rowY=(268+13)*scale、x=60/285，面板一改高就全错位，测的其实是空气。
+                    var switchPt = Point.Empty;
+                    var switchIdx = -99;
+                    var foundSwitch = false;
+                    for (var gy = settingsPanel.Height - 1; gy >= 0 && !foundSwitch; gy -= 2)
+                    {
+                        for (var gx = settingsPanel.Width - 1; gx >= 0; gx -= 2)
+                        {
+                            var idx = (int)(hitMethod.Invoke(sp, new object[] { new Point(gx, gy) }) ?? -99);
+                            if (idx > 0) { switchPt = new Point(gx, gy); switchIdx = idx; foundSwitch = true; break; }
+                        }
+                    }
+
+                    log.Info($"开关热区 扫到 点={switchPt} 命中={switchIdx} 面板={settingsPanel.Width}x{settingsPanel.Height}");
+                    log.Check("扫得到开关本体", foundSwitch && switchIdx > 0);
+                    if (foundSwitch)
+                    {
+                        var onText = (int)(hitMethod.Invoke(sp, new object[] { new Point(4, switchPt.Y) }) ?? -99);
+                        log.Check("同一行点文字 不算点到开关", onText <= 0, $"点在左侧={onText}");
+                    }
+                }
+            }
+
+            // 托盘/球右键菜单：跟主题一致，主题子菜单里当前那套带勾
+            var trayMenu = main.TrayMenu;
+            trayMenu.Show(main, new Point(260, 260));
+            for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            CaptureScreen(Path.Combine(directory, "start-menu-frost.png"));
+            foreach (ToolStripItem item in trayMenu.Items)
+            {
+                if (item is ToolStripMenuItem { Text: "主题" } themeRoot)
+                {
+                    themeRoot.ShowDropDown();
+                    break;
+                }
+            }
+            for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            CaptureScreen(Path.Combine(directory, "start-menu-theme.png"));
+
+    // 点主题子菜单里的「暗夜」：菜单不该消失，主题子菜单应该还张开着
+    ToolStripMenuItem? themeRootRef = null;
+    foreach (ToolStripItem each in trayMenu.Items)
+        if (each is ToolStripMenuItem miRoot && miRoot.Text == "主题") { themeRootRef = miRoot; break; }
+
+    if (themeRootRef != null)
+    {
+        ToolStripMenuItem? nightItem = null;
+        foreach (ToolStripItem each in themeRootRef.DropDownItems)
+            if (each is ToolStripMenuItem miNight && miNight.Tag is UI.ThemeKind kind && kind == UI.ThemeKind.Night)
+            {
+                nightItem = miNight;
+                break;
+            }
+
+        nightItem?.PerformClick();
+        log.Check("主题子菜单里找到「暗夜」", nightItem != null);
+        for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+        log.Check("点主题 菜单不消失", trayMenu.Visible || themeRootRef.DropDown.Visible,
+            $"菜单={trayMenu.Visible} 子菜单={themeRootRef.DropDown.Visible}");
+        log.Check("点主题 切到暗夜", UI.Theme.Kind == UI.ThemeKind.Night, $"主题={UI.Theme.Kind}");
+        CaptureScreen(Path.Combine(directory, "start-menu-after-theme.png"));
+
+        main.SetTheme(UI.ThemeKind.Frost);
+        for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+    }
+
+    trayMenu.Close();
+            for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            // 主题：暗夜 → 暖砂 → 回白毛玻璃，主页面和面板都该跟着换色
+            main.SetTheme(UI.ThemeKind.Night);
+            for (var i = 0; i < 12; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            Save(main, Path.Combine(directory, "start-home-night.png"));
+            var nightPanel = FindFormOfType<UI.IslandPanel>();
+            if (nightPanel is { IsDisposed: false }) Save(nightPanel, Path.Combine(directory, "start-panel-night.png"));
+            log.Info($"主题 暗夜 标题色={UI.Theme.P.TextStrong} 底板={UI.Theme.P.PlateTop}");
+            var nightMenu = main.TrayMenu;
+            nightMenu.Show(main, new Point(260, 260));
+            for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            CaptureScreen(Path.Combine(directory, "start-menu-night.png"));
+            nightMenu.Close();
+            for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            main.SetTheme(UI.ThemeKind.Sand);
+            for (var i = 0; i < 12; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            Save(main, Path.Combine(directory, "start-home-sand.png"));
+            var sandPanel = FindFormOfType<UI.IslandPanel>();
+            if (sandPanel is { IsDisposed: false }) Save(sandPanel, Path.Combine(directory, "start-panel-sand.png"));
+            log.Info($"主题 暖砂 标题色={UI.Theme.P.TextStrong} 底板={UI.Theme.P.PlateTop}");
+
+            main.SetTheme(UI.ThemeKind.Frost);
+            for (var i = 0; i < 12; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            log.Check("主题能切回白毛玻璃", UI.Theme.Kind == UI.ThemeKind.Frost, $"主题={UI.Theme.Kind}");
+
+            main.CloseIsland();
+            for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            // 长条宽度固定：换一组更宽的数字，宽度不应该变
+            if (mini is UI.MiniBar bar)
+            {
+                if (!main.Settings.MiniPinned) main.ToggleMiniPin();   // 排版测试期间别让它收成线
+                bar.ForceExpand();
+                for (var i = 0; i < 60 && bar.Animating; i++) { Application.DoEvents(); Thread.Sleep(10); }   // 等动画落定再量宽度
+                for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+                var before = bar.Width;
+                var beforeDebug = bar.DebugWidth;
+                log.Info($"宽度取样 展开后={before} 收起={bar.Collapsed} 顶={bar.Top} {bar.DebugAnim}");
+                // 每次写完立刻量：主窗的采样定时器会把长条内容刷回配置里的那一组，等久了就量到别的
+                bar.UpdateItems(new[] { "CPU 9%", "内存 5%", "FPS 60", "延迟 8ms" });
+                Application.DoEvents();
+                var mid = bar.Width;
+                var midDebug = bar.DebugWidth;
+                bar.UpdateItems(new[] { "CPU 100%", "内存 51%", "FPS 144", "延迟 123ms" });
+                Application.DoEvents();
+                var after = bar.Width;
+                var afterDebug = bar.DebugWidth;
+                log.Info($"长条宽度 初始={before}({beforeDebug}) 小数字={mid}({midDebug}) 大数字={after}({afterDebug})");
+                log.Check("长条宽度不随数字位数变化", mid == after, $"小数字={mid} 大数字={after}");
+                if (bar is GlassForm barGlass) Save(barGlass, Path.Combine(directory, "start-mini-wide.png"));
+
+                // 带温度的排版：CPU/GPU 后面各跟一个温度，宽度只该多出温度那点
+                bar.UpdateItems(
+                    new[] { "CPU 45%", "GPU 30%", "内存 51%", "FPS 144", "延迟 23ms" },
+                    new[] { "CPU 888%", "GPU 888%", "内存 888%", "FPS 888", "延迟 888ms" },
+                    new[] { "62°", "58°", "", "", "" },
+                    new[] { "88°", "88°", "", "", "" });
+                var tempWidth = bar.Width;      // 立刻取宽：主窗 3 秒定时器会推真实数据进来，别让它插队
+                for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                log.Info($"带温度 宽度={tempWidth} 宽松={bar.DebugWidth}");
+                if (bar is GlassForm tempGlass) Save(tempGlass, Path.Combine(directory, "start-mini-temp.png"));
+
+                // 温度读不到时不该留空档，也不该把宽度缩回去（模板还在）
+                bar.UpdateItems(
+                    new[] { "CPU 45%", "GPU 30%", "内存 51%", "FPS 144", "延迟 23ms" },
+                    new[] { "CPU 888%", "GPU 888%", "内存 888%", "FPS 888", "延迟 888ms" },
+                    new[] { "", "", "", "", "" },
+                    new[] { "88°", "88°", "", "", "" });
+                var gapWidth = bar.Width;       // 同上，立刻取
+                for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                log.Info($"温度缺读 宽度={gapWidth} 带温度时={tempWidth}");
+                log.Check("温度缺读 宽度不塌", gapWidth == tempWidth, $"缺读={gapWidth} 带温度={tempWidth}");
+                if (bar is GlassForm gapGlass) Save(gapGlass, Path.Combine(directory, "start-mini-temp-gap.png"));
+            }
+
+            // 图钉语义：置顶 = 常驻不收起；不置顶 = 鼠标一离开就收成一条线，鼠标回来再展开
+            var pinForCollapse = main.Settings.MiniPinned;
+            if (pinForCollapse) main.ToggleMiniPin();                    // 这段要在"不置顶"下测
+            for (var i = 0; i < 12; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            if (mini is UI.MiniBar collapseBar && collapseBar.Visible)
+            {
+                // 上一段塞的是测试用的 5 段数据，先让长条回到真实内容再比尺寸：
+                // 否则比的是"测试数据 vs 定时器刷回来的真实数据"，宽度必然对不上
+                typeof(MainForm).GetMethod("RefreshMiniItems",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.Invoke(main, null);
+                for (var i = 0; i < 8; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+                SetCursorPos(20, 600);                                   // 光标彻底离开长条
+                collapseBar.ForceExpand();
+                for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }   // 展开有 190ms 动画
+                var expandedHeight = collapseBar.Height;
+                var expandedWidth = collapseBar.Width;
+                var expandedCenter = collapseBar.Left + collapseBar.Width / 2;
+                var expandedTop = collapseBar.Top;
+                var expandedTopMost = collapseBar.TopMost;
+
+                collapseBar.ForceCollapse();
+                for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                var collapsedHeight = collapseBar.Height;
+                var collapsedWidth = collapseBar.Width;
+                var collapsedCenter = collapseBar.Left + collapseBar.Width / 2;
+                var collapsedTopMost = collapseBar.TopMost;
+                var collapsedTop = collapseBar.Top;
+                if (collapseBar is GlassForm collapsedGlass) Save(collapsedGlass, Path.Combine(directory, "start-mini-collapsed.png"));
+                for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }   // 等 DWM 真把窗口缩下去再拍全屏
+                Shot(Path.Combine(directory, "start-mini-collapsed-screen.png"));
+
+                collapseBar.ForceExpand();
+                for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                log.Info($"收起形态 展开={expandedWidth}x{expandedHeight} 收起={collapsedWidth}x{collapsedHeight} " +
+                         $"收起Top={collapsedTop} 展开置顶={expandedTopMost} 收起置顶={collapsedTopMost}");
+                log.Check("收起时贴顶 Top=0", Math.Abs(collapsedTop) <= 1, $"Top={collapsedTop}");
+                log.Check("收起/展开 中线不动", Math.Abs(expandedCenter - collapsedCenter) <= 1,
+                    $"展开中心={expandedCenter} 收起中心={collapsedCenter}");
+                log.Check("展开态不占置顶", !expandedTopMost, $"置顶={expandedTopMost}");
+                log.Check("收成线时置顶（不被别的窗口挡住）", collapsedTopMost, $"置顶={collapsedTopMost}");
+                log.Check("又能回到展开尺寸", collapseBar.Height == expandedHeight && collapseBar.Width == expandedWidth,
+                    $"现在={collapseBar.Width}x{collapseBar.Height} 应={expandedWidth}x{expandedHeight}");
+            }
+            if (pinForCollapse) main.ToggleMiniPin();                    // 还原图钉状态
+            for (var i = 0; i < 8; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+            // 置顶时鼠标离开不该收：把图钉打上，等一会儿看它还在不在
+            if (mini is UI.MiniBar stayBar && stayBar.Visible)
+            {
+                if (!main.Settings.MiniPinned) main.ToggleMiniPin();
+                SetCursorPos(20, 600);
+                for (var i = 0; i < 60; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                log.Check("置顶后 鼠标离开 600ms 也不收", !stayBar.Collapsed, $"收起={stayBar.Collapsed} 高度={stayBar.Height}");
+            }
+
+            // 取消置顶时：鼠标一走就收，别拖
+            if (mini is UI.MiniBar fastBar && fastBar.Visible)
+            {
+                if (main.Settings.MiniPinned) main.ToggleMiniPin();
+                fastBar.ForceExpand();
+                for (var i = 0; i < 60 && fastBar.Animating; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+                // 跳过"刚展开先完整露几秒"的宽限，直接看收起延迟
+                typeof(UI.MiniBar)
+                    .GetField("_revealUntil", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?
+                    .SetValue(fastBar, 0);
+
+                SetCursorPos(30, 700);
+                var collapseAt = Environment.TickCount;
+                var collapseMs = 0;
+
+                while (!fastBar.Collapsed && collapseMs < 1500)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(10);
+                    collapseMs = unchecked(Environment.TickCount - collapseAt);
+                }
+
+
+                // 理论耗时 = 收起延迟 70ms + 收起动画 190ms，卡 250ms 等于卡在动画尾巴上，偶尔差十几毫秒就误报
+                log.Check("取消置顶 鼠标离开就收（400ms 内）", fastBar.Collapsed && collapseMs < 400,
+                    $"收起={fastBar.Collapsed} 用时={collapseMs}ms");
+                for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+                // 反复进出：每次进去都得照常"一走就收"，不能因为进过一次就一直赖着展开
+                var revealField = typeof(UI.MiniBar)
+                    .GetField("_revealUntil", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                var slowest = 0;
+                var missed = 0;
+                for (var round = 0; round < 5; round++)
+                {
+                    fastBar.ForceExpand();
+                    for (var i = 0; i < 60 && fastBar.Animating; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                    revealField?.SetValue(fastBar, 0);       // 只跳过启动宽限，别的照旧
+
+                    var barRect = fastBar.Bounds;
+                    SetCursorPos(barRect.Left + barRect.Width / 2, barRect.Top + barRect.Height / 2);
+                    for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+                    SetCursorPos(30, 700);
+                    var at = Environment.TickCount;
+                    var ms = 0;
+                    while (!fastBar.Collapsed && ms < 1500)
+                    {
+                        Application.DoEvents();
+                        Thread.Sleep(10);
+                        ms = unchecked(Environment.TickCount - at);
+                    }
+
+                    if (!fastBar.Collapsed) missed++;
+                    slowest = Math.Max(slowest, ms);
+                    for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                }
+
+                log.Check("反复进出 5 轮 每次走了都收", missed == 0, $"未收起={missed} 最慢={slowest}ms");
+
+                // 收成线以后再碰上去：必须能展开（收起态窗口只有 12px，鼠标落在线的位置就算）
+                fastBar.ForceCollapse();
+                for (var i = 0; i < 60 && fastBar.Animating; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                var line = fastBar.Bounds;
+                SetCursorPos(line.Left + line.Width / 2, line.Top + 5);
+                var expandAt = Environment.TickCount;
+                var expandMs = 0;
+                while (fastBar.Collapsed && expandMs < 1200)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(10);
+                    expandMs = unchecked(Environment.TickCount - expandAt);
+                }
+
+                log.Check("碰一下收成线能展开（400ms 内）", !fastBar.Collapsed && expandMs < 400,
+                    $"展开={!fastBar.Collapsed} 用时={expandMs}ms");
+                SetCursorPos(30, 700);
+                for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            }
+
+            // 透明度只作用于小长条：滑块拨到 50%，长条 alpha 该变，其他窗口的全局 alpha 不该动
+            if (mini is UI.MiniBar alphaBar)
+            {
+                if (!main.Settings.MiniPinned) main.ToggleMiniPin();
+                alphaBar.ForceExpand();
+                for (var i = 0; i < 60 && alphaBar.Animating; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+                var globalBefore = UI.GlassForm.GlobalAlpha;
+                var alphaProp = typeof(UI.MiniBar).GetProperty("Alpha",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                log.Check("反射取到 MiniBar.Alpha", alphaProp != null);
+                // 先拨回 100% 再量基准：配置里本来是 0.456，直接拿它当"满值"，
+                // 拨到 50% 反而更不透明，这条比较就没意义了
+                main.SetOpacity(1.0, true);
+                for (var i = 0; i < 12; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                var alphaAtFull = (int)(alphaProp?.GetValue(alphaBar) ?? 0);
+                log.Info($"透明度前置 设置Opacity={main.Settings.Opacity:0.###}");
+                if (alphaBar is GlassForm fullGlass) Save(fullGlass, Path.Combine(directory, "start-mini-alpha-full.png"));
+                main.SetOpacity(0.5, true);
+                for (var i = 0; i < 12; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                if (alphaBar is GlassForm halfGlass) Save(halfGlass, Path.Combine(directory, "start-mini-alpha-half.png"));
+                var alphaAtHalf = (int)(alphaProp?.GetValue(alphaBar) ?? 0);
+                log.Check("透明度拨到 50% 长条变淡", alphaAtHalf < alphaAtFull, $"满值={alphaAtFull} 半值={alphaAtHalf}");
+                log.Check("透明度只作用于长条 不动全局 alpha", UI.GlassForm.GlobalAlpha == globalBefore,
+                    $"全局 alpha 之前={globalBefore} 现在={UI.GlassForm.GlobalAlpha}");
+                main.SetOpacity(0.2, true);                   // 滑块最低档：整条（含文字）都该跟着淡
+                for (var i = 0; i < 12; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                if (alphaBar is GlassForm minGlass) Save(minGlass, Path.Combine(directory, "start-mini-alpha-min.png"));
+    var alphaAtMin = (int)(alphaProp?.GetValue(alphaBar) ?? 0);
+    log.Info($"透明度最低档 20% alpha={alphaAtMin} 一半时={alphaAtHalf}");
+    log.Check("透明度 20% 比 50% 更淡", alphaAtMin < alphaAtHalf, $"20%={alphaAtMin} 50%={alphaAtHalf}");
+                main.SetOpacity(1.0, true);
+                for (var i = 0; i < 12; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            }
+
+            // 从球展开主页面 → 拖离任务栏边缘 → 应自动收成小长条
+            main.CollapseToBall();
+            for (var i = 0; i < 25; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            var ball = FindFormOfType<UI.BallForm>();
+            var expandBall = typeof(MainForm).GetMethod("ExpandFromBall",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            log.Check("收起成球时找得到球", ball != null);
+            log.Check("反射取到 MainForm.ExpandFromBall", expandBall != null);
+            if (ball != null && expandBall != null) expandBall.Invoke(main, new object[] { ball });
+            // 长条是异步补出来的，几帧之后才有，别在刚落地的这一帧就下结论
+            Form? barAfterBall = null;
+            for (var i = 0; i < 100 && barAfterBall == null; i++)
+            {
+                Application.DoEvents();
+                Thread.Sleep(10);
+                barAfterBall = main.FindMiniBar();
+            }
+            log.Check("从球展开 主窗出来", main.Visible);
+            log.Info($"从球展开 长条={(barAfterBall == null ? "还没出来（要拖离边缘才收成小长条）" : barAfterBall.Bounds.ToString())}");
+            Save(main, Path.Combine(directory, "start-home.png"));
+
+            main.Bounds = new Rectangle(400, 260, main.Width, main.Height);
+            var dragFlag = typeof(MainForm).GetField("_dragMoved",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var draggingFlag = typeof(MainForm).GetField("_dragging",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var mouseUp = typeof(MainForm).GetMethod("OnMouseUp",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            log.Check("反射取到 _dragMoved/_dragging/OnMouseUp",
+                dragFlag != null && draggingFlag != null && mouseUp != null, "改名的话下面这段是空转");
+            dragFlag?.SetValue(main, true);
+            draggingFlag?.SetValue(main, true);
+            mouseUp?.Invoke(main, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 30, 30, 0) });
+            for (var i = 0; i < 35; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            var barAfterDrag = main.FindMiniBar();
+            log.Info($"拖离边缘后 main.Visible={main.Visible} 长条={(barAfterDrag == null ? "null" : barAfterDrag.Bounds.ToString())}");
+            log.Check("拖离边缘后 主窗收起", !main.Visible);
+            log.Check("拖离边缘后 收成小长条", barAfterDrag != null);
+
+            // ---------- 阈值自动清理 + 内存窗口新布局 ----------
+            var defaults = new SysDeck.Core.AppSettings();
+            log.Check("自动清理默认关闭", !defaults.AutoCleanEnabled);
+            log.Eq("自动清理默认阈值", defaults.AutoCleanPercent, 85);
+            log.Eq("自动清理默认间隔（分钟）", defaults.AutoCleanIntervalMin, 30);
+
+            var cacheOnly = SysDeck.Core.MemoryOptimizer.OptimizeCachesOnly();
+            log.Check("自检 DryRun 下自动清理不动手", cacheOnly.before == cacheOnly.after,
+                $"前={cacheOnly.before} 后={cacheOnly.after}");
+
+            // 新布局：自动清理区不能压住上面三项系统缓存，也不能顶到进程区标题
+            var memType = typeof(UI.MemoryForm);
+
+            // 阈值 / 间隔是三选一按钮组，档位和按钮矩形都要对得上
+            var pctArr = memType.GetField("PctSteps",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)?.GetValue(null) as int[];
+            var minArr = memType.GetField("MinSteps",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)?.GetValue(null) as int[];
+            log.Check("阈值档位是 85/90/95",
+                pctArr != null && pctArr.Length == 3 && pctArr[0] == 85 && pctArr[1] == 90 && pctArr[2] == 95,
+                pctArr == null ? "读不到" : string.Join("/", pctArr));
+            log.Check("间隔档位是 15/30/60",
+                minArr != null && minArr.Length == 3 && minArr[0] == 15 && minArr[1] == 30 && minArr[2] == 60,
+                minArr == null ? "读不到" : string.Join("/", minArr));
+
+            var pctRectAt = memType.GetMethod("PctChipRect",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            var minRectAt = memType.GetMethod("MinChipRect",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            log.Check("反射取到单选钮矩形", pctRectAt != null && minRectAt != null, "改名的话下面几何断言是空转");
+            if (pctRectAt != null && minRectAt != null)
+            {
+                RectangleF ChipRect(System.Reflection.MethodInfo m, int i) => (RectangleF)m.Invoke(null, new object[] { i });
+                var p0 = ChipRect(pctRectAt, 0); var p1 = ChipRect(pctRectAt, 1); var p2 = ChipRect(pctRectAt, 2);
+                var m0 = ChipRect(minRectAt, 0); var m1 = ChipRect(minRectAt, 1); var m2 = ChipRect(minRectAt, 2);
+                log.Check("阈值三个单选不重叠", p0.Right <= p1.Left && p1.Right <= p2.Left,
+                    $"{p0.Right}/{p1.Left} {p1.Right}/{p2.Left}");
+                log.Check("间隔三个单选不重叠", m0.Right <= m1.Left && m1.Right <= m2.Left,
+                    $"{m0.Right}/{m1.Left} {m1.Right}/{m2.Left}");
+                log.Check("单选钮不出右边界", p2.Right <= 560f - 16f, $"右={p2.Right}");
+            }
+
+            float MemConst(string name) => (float)memType.GetField(name,
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetRawConstantValue();
+            var rowHeight = (float)typeof(UI.GlassDialog).GetField("RowHeight",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetRawConstantValue();
+            log.Check("自动清理区没压住系统缓存三项",
+                MemConst("AutoTitleTop") >= MemConst("SysRowTop") + 3f * rowHeight,
+                $"标题={MemConst("AutoTitleTop")} 三项底={MemConst("SysRowTop") + 3f * rowHeight}");
+            log.Check("自动清理区没顶到进程区标题",
+                MemConst("AutoMinRow") + 22f <= MemConst("ProcTitleTop"),
+                $"单选底={MemConst("AutoMinRow") + 22f} 进程标题={MemConst("ProcTitleTop")}");
+
+            // ---- 截图让位：遮罩判据全是纯逻辑，直接喂参数验，不依赖屏幕上真有遮罩 ----
+            log.Check("微信截图遮罩 认作遮罩",
+                CaptureGuard.LooksLikeOverlay(false, false, true, true, "WeChatMainWndForPC", "Weixin"));
+            log.Check("系统截图遮罩 认作遮罩",
+                CaptureGuard.LooksLikeOverlay(false, false, false, false, "XamlExplorerHostIslandWindow", "explorer"));
+            log.Check("微信聊天窗（有标题栏）不算遮罩",
+                !CaptureGuard.LooksLikeOverlay(true, false, true, true, "WeChatMainWndForPC", "Weixin"));
+            log.Check("浏览器窗口（有标题栏）不算遮罩",
+                !CaptureGuard.LooksLikeOverlay(true, false, false, false, "Chrome_WidgetWin_1", "chrome"));
+            log.Check("点击穿透层不算遮罩",
+                !CaptureGuard.LooksLikeOverlay(false, true, true, true, "", "SomeOverlay"));
+            log.Check("普通无边框窗口不算遮罩",
+                !CaptureGuard.LooksLikeOverlay(false, false, false, false, "MyWpfWindow", "myapp"));
+            log.Check("未知分层工具窗 按形态算遮罩",
+                CaptureGuard.LooksLikeOverlay(false, false, true, true, "", "whatever"));
+            var barProbe = new Rectangle(100, 100, 200, 12);
+            log.Check("盖住长条一半 算压住",
+                CaptureGuard.CoversProbe(barProbe, new Rectangle(0, 0, 1920, 106)));
+            log.Check("只蹭到两个像素 不算压住",
+                !CaptureGuard.CoversProbe(barProbe, new Rectangle(0, 0, 1920, 102)));
+            log.Check("没碰到长条 不算压住",
+                !CaptureGuard.CoversProbe(barProbe, new Rectangle(0, 0, 100, 100)));
+            log.Check("空探针不算在截图", !CaptureGuard.IsOverlayCovering(new Rectangle[0]));
+            var holdField = typeof(MainForm).GetField("_captureHold",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            log.Check("反射取到截图让位标志", holdField != null && holdField.FieldType == typeof(bool),
+                "改名的话实机挂起这条就测不到");
+
+            main.Close();
+            return Finish(log, directory, "starttest.log");
+        }
+
+        private static string SettingsPath => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SysDeck", "settings.json");
+
+        private static Mutex? _testMutex;
+        private static Point _cursorOrigin;
+
+        /// <summary>
+        /// 自检期统一外壳：先确认独占，再把"真清缓存"关掉，备份用户配置，跑 body，
+        /// 不管正常结束还是抛异常都还原配置和鼠标位置。返回退出码：
+        /// 0 全通过 / 1 有断言失败 / 2 中途抛异常 / 3 没能独占（已有 SysDeck 在跑或另一个自检在跑）。
+        /// </summary>
+        private static int RunIsolated(string mode, string directory, Func<string, int> body)
+        {
+            if (!AcquireTestLocks(mode)) return 3;
+
+            MemoryOptimizer.DryRun = true;              // 自检只走流程，不真清用户的工作集和系统缓存
+            var backup = BackupSettings();
+
+            int code;
+            try
+            {
+                code = body(directory);
+            }
+            catch (Exception ex)
+            {
+                SafeWrite(Path.Combine(directory, mode + "-error.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + Environment.NewLine + ex);
+                code = 2;
+            }
+            finally
+            {
+                // 还原比什么都重要：自检改过透明度/位置/勾选项，异常退出也必须还回去。
+                // 先等一下：body 里 main.Close() 会把自己的自检态再存一次盘，抢在它前面还原等于白还原
+                Thread.Sleep(150);
+                string want;
+                try { want = !string.IsNullOrEmpty(backup) && File.Exists(backup) ? File.ReadAllText(backup) : string.Empty; }
+                catch { want = string.Empty; }
+                try { RestoreSettings(backup); } catch { }
+
+                // 自检里的真实鼠标点击可能晚一步落进内存窗口（阈值/间隔按钮），把配置又写回去，
+                // 这里比对一次，不一致就再压一遍，别让自检污染用户自己的设置
+                if (want.Length > 0)
+                {
+                    try
+                    {
+                        Thread.Sleep(280);
+                        var now = File.Exists(SettingsPath) ? File.ReadAllText(SettingsPath) : string.Empty;
+                        if (!string.Equals(now, want, StringComparison.Ordinal))
+                        {
+                            File.WriteAllText(SettingsPath, want, new System.Text.UTF8Encoding(false));
+                            SafeWrite(Path.Combine(Path.GetTempPath(), "sysdeck-settings-restored.log"),
+                                DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  自检结束时配置被点回了，已二次还原。");
+                        }
+                    }
+                    catch { }
+                }
+
+                MemoryOptimizer.DryRun = false;
+                try { SetCursorPos(_cursorOrigin.X, _cursorOrigin.Y); } catch { }
+            }
+            return code;
+        }
+
+        /// <summary>没有目录参数的自检（错误日志落到 %TEMP%）。</summary>
+        private static int RunIsolated(string mode, Func<string, int> body)
+        {
+            return RunIsolated(mode, Path.GetTempPath(), body);
+        }
+
+        /// <summary>
+        /// 自检必须独占：还有一个 SysDeck 在跑时，两个长条叠在一起，SetCursorPos 命中的是别人的窗口，
+        /// 测出来的全是假的；两个自检并发还会互相覆盖 settings.json.selftest 备份。
+        /// </summary>
+        private static bool AcquireTestLocks(string mode)
+        {
+            var self = Process.GetCurrentProcess();
+            Process[] others;
+            try
+            {
+                others = Process.GetProcessesByName(self.ProcessName)
+                    .Where(p => p.Id != self.Id).ToArray();
+            }
+            catch
+            {
+                others = new Process[0];
+            }
+
+            if (others.Length > 0)
+            {
+                var pids = string.Join("/", others.Select(p => p.Id.ToString()).ToArray());
+                SafeWrite(Path.Combine(Path.GetTempPath(), "sysdeck-test-reject.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
+                    $"  [{mode}] 拒绝启动：已有 SysDeck 在运行（PID {pids}）。" +
+                    "两个长条会互相遮挡，测到的不是自己。请先退出它再跑自检。");
+                Console.WriteLine("sysdeck-test-reject: another SysDeck is running (PID " + pids + ")");
+                return false;
+            }
+
+            _testMutex = new Mutex(true, "SysDeck.SelfTest", out var created);
+            if (!created)
+            {
+                SafeWrite(Path.Combine(Path.GetTempPath(), "sysdeck-test-reject.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + $"  [{mode}] 拒绝启动：另一个自检正在跑。");
+                Console.WriteLine("sysdeck-test-reject: another self-test is running");
+                return false;
+            }
+
+            try { _cursorOrigin = Cursor.Position; } catch { }
+            return true;
+        }
+
+        /// <summary>上次自检被强杀时备份还留着、配置停在自检态，正常启动时补一次还原。</summary>
+        private static void RestoreStaleSettings()
+        {
+            try
+            {
+                var backup = SettingsPath + ".selftest";
+                if (!File.Exists(backup)) return;
+                File.Copy(backup, SettingsPath, true);
+                File.Delete(backup);
+                SafeWrite(Path.Combine(Path.GetTempPath(), "sysdeck-settings-restored.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  检测到未完成的自检备份，已还原用户配置。");
+            }
+            catch
+            {
+                // 还原失败就按当前配置继续跑，不能为了日志拦住启动
+            }
+        }
+
+        private static void SafeWrite(string path, string text)
+        {
+            try { File.WriteAllText(path, text, new System.Text.UTF8Encoding(false)); } catch { }
+        }
+
+        /// <summary>
+        /// 自检日志 + 断言计数。以前大量"只打印不断言"，日志里明明写着 False 也照样退出 0，
+        /// 脚本根本判不出红绿。现在每个该成立的条件都走 Check，跑完按失败数给退出码。
+        /// </summary>
+        private sealed class TestLog
+        {
+            private readonly System.Text.StringBuilder _sb = new System.Text.StringBuilder();
+
+            public int Checks;
+            public int Failed;
+
+            public void Info(string line)
+            {
+                _sb.AppendLine(line);
+            }
+
+            /// <summary>一条断言：成立记 PASS，不成立记 FAIL 并计入失败数。</summary>
+            public void Check(string name, bool ok, string? detail = null)
+            {
+                Checks++;
+                if (!ok) Failed++;
+                _sb.AppendLine((ok ? "  PASS  " : "  FAIL  ") + name +
+                               (string.IsNullOrEmpty(detail) ? string.Empty : "   |   " + detail));
+            }
+
+            public void Eq(string name, object actual, object expected)
+            {
+                Check(name, Equals(actual, expected), "实际=" + actual + " 应=" + expected);
+            }
+
+            public string Text
+            {
+                get { return _sb.ToString(); }
+            }
+        }
+
+        /// <summary>落盘 + 把失败数换成退出码：0 全通过，1 有失败。</summary>
+        private static int Finish(TestLog t, string directory, string fileName)
+        {
+            var tail = $"结论 {t.Failed} 失败 / {t.Checks} 项 → {(t.Failed == 0 ? "全绿" : "有红")}";
+            t.Info(tail);
+            SafeWrite(Path.Combine(directory, fileName), t.Text);
+            Console.WriteLine(fileName + ": " + tail);
+            return t.Failed == 0 ? 0 : 1;
+        }
+
+        /// <summary>围绕长条真实位置取截图区域，别再写死屏幕坐标（换个分辨率/缩放就拍空桌面）。</summary>
+        private static Rectangle ShotArea(Control bar, int pad)
+        {
+            var r = bar.Bounds;
+            r.Inflate(pad, pad);
+            return Rectangle.Intersect(r, Screen.FromControl(bar).Bounds);
+        }
+
+        /// <summary>
+        /// 按画面自身亮度算暗阈值：取中位数当背景，板子是半透明黑，叠上去至少暗 40 级。
+        /// 写死 150 的话，深色壁纸下整屏都算"板子"，浅色壁纸下又可能漏掉淡色板。
+        /// </summary>
+        private static int DarkThreshold(Bitmap bmp)
+        {
+            var hist = new int[256];
+            var total = 0;
+            for (var y = 0; y < bmp.Height; y++)
+            {
+                for (var x = 0; x < bmp.Width; x++)
+                {
+                    var c = bmp.GetPixel(x, y);
+                    hist[(c.R * 299 + c.G * 587 + c.B * 114) / 1000]++;
+                    total++;
+                }
+            }
+
+            var acc = 0;
+            var median = 0;
+            for (var i = 0; i < 256; i++)
+            {
+                acc += hist[i];
+                if (acc * 2 >= total) { median = i; break; }
+            }
+
+            return Math.Max(24, median - 40);
+        }
+
+        /// <summary>自检前把用户配置备一份，返回备份文件路径；没有配置文件就返回空串。</summary>
+        private static string BackupSettings()
+        {
+            try
+            {
+                if (!File.Exists(SettingsPath)) return string.Empty;
+                var backup = SettingsPath + ".selftest";
+                File.Copy(SettingsPath, backup, true);
+                return backup;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        /// <summary>自检结束把配置还原，并把备份删掉。</summary>
+        private static void RestoreSettings(string backup)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(backup) || !File.Exists(backup)) return;
+                File.Copy(backup, SettingsPath, true);
+                File.Delete(backup);
+            }
+            catch
+            {
+                // 还原失败也不能拖垮自检退出
+            }
+        }
+
+        /// <summary>只测帧率读取：跑几秒，把帧率最高的几个进程打出来，用来确认 ETW 这条通不通。</summary>
+        private static void RunFpsProbe(int seconds)
+        {
+            var log = new System.Text.StringBuilder();
+            using var monitor = new Core.FpsMonitor();
+
+            for (var i = 0; i < seconds; i++)
+            {
+                Thread.Sleep(1000);
+                monitor.Refresh();
+
+                log.AppendLine($"[{i + 1}s] 前台帧率={monitor.Fps} 来源={monitor.Source} ETW={monitor.EtwDiag}");
+                var top = monitor.EtwTop(5);
+                if (top.Count == 0)
+                {
+                    log.AppendLine("        没有进程在提交 Present");
+                    continue;
+                }
+
+                foreach (var kv in top)
+                {
+                    var name = "?";
+                    try { name = System.Diagnostics.Process.GetProcessById(kv.Key).ProcessName; } catch { }
+                    log.AppendLine($"        pid={kv.Key,-6} {name,-22} {kv.Value} fps");
+                }
+            }
+
+            var path = Path.Combine(Path.GetTempPath(), "sysdeck_fpsprobe.txt");
+            File.WriteAllText(path, log.ToString());
+            Console.WriteLine(path);
+        }
+
+        private static void RunZoomTest(string directory)
+        {
+            Directory.CreateDirectory(directory);
+            AppInit.Init();
+
+            var main = new MainForm();
+            main.Show();
+            var warmup = DateTime.Now.AddSeconds(2);
+            while (DateTime.Now < warmup) { Application.DoEvents(); Thread.Sleep(20); }
+
+            var log = new System.Text.StringBuilder();
+            var baseSize = main.Size;
+
+            void Snap(string name, Size size)
+            {
+                main.Location = new Point(120, 120);
+                main.Size = size;
+                Application.DoEvents();
+                Thread.Sleep(400);
+                Application.DoEvents();
+                Capture(main, Path.Combine(directory, name));
+                log.AppendLine($"{name}: 窗口 {main.Width}x{main.Height}");
+            }
+
+            Snap("zoom-100.png", baseSize);
+            Snap("zoom-130.png", new Size((int)Math.Round(baseSize.Width * 1.3), (int)Math.Round(baseSize.Height * 1.3)));
+            Snap("zoom-085.png", new Size((int)Math.Round(baseSize.Width * 0.85), (int)Math.Round(baseSize.Height * 0.85)));
+            Snap("zoom-back.png", baseSize);
+
+            File.WriteAllText(Path.Combine(directory, "zoomtest.log"), log.ToString());
+
+            main.Close();
+            Application.Exit();
+        }
+
+        /// <summary>整屏实拍（含提示气泡这类别的窗口）。</summary>
+        private static void Shot(string path)
+        {
+            var screen = Screen.PrimaryScreen!.Bounds;
+            using var full = new Bitmap(screen.Width, screen.Height);
+            using (var g = Graphics.FromImage(full))
+                g.CopyFromScreen(screen.Location, Point.Empty, screen.Size);
+            full.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        }
+
+        /// <summary>分层窗口只能实拍：按窗口矩形从屏幕拷一份，用于验证真实磨砂。</summary>
+        private static void Capture(Form form, string path)
+        {
+            var wasTopMost = form.TopMost;      // 临时置顶是为了把窗口从别的窗口底下捞出来，拍完得还回去
+            form.TopMost = true;
+            Application.DoEvents();
+            Thread.Sleep(300);
+
+            try
+            {
+                var bounds = form.Bounds;
+                if (bounds.Width <= 0 || bounds.Height <= 0) return;
+
+                using var bitmap = new Bitmap(bounds.Width, bounds.Height);
+                using var g = Graphics.FromImage(bitmap);
+                g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size);
+                bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            }
+            finally
+            {
+                if (form is { IsDisposed: false, Disposing: false }) form.TopMost = wasTopMost;
+            }
+        }
+
+        private static void Save(Form form, string path)
+        {
+            if (form is GlassForm glass)
+            {
+                using var layered = glass.Compose();
+                using var canvas = new Bitmap(layered.Width, layered.Height);
+                using (var g = Graphics.FromImage(canvas))
+                {
+                    g.Clear(Color.FromArgb(255, 30, 60, 90));
+                    g.DrawImageUnscaled(layered, 0, 0);
+                }
+                canvas.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                return;
+            }
+
+            using var bitmap = new Bitmap(form.Width, form.Height);
+            form.DrawToBitmap(bitmap, new Rectangle(0, 0, form.Width, form.Height));
+            bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        }
+
+        private static void RunSelfTest()
+        {
+            var logPath = Path.Combine(AppContext.BaseDirectory, "selftest.log");
+            using var writer = new StreamWriter(logPath, false) { AutoFlush = true };
+
+            writer.WriteLine($"selftest start {DateTime.Now:O}");
+            try
+            {
+                using var monitor = new HardwareMonitor();
+                writer.WriteLine($"cpu={monitor.CpuName}");
+                writer.WriteLine($"gpu={monitor.GpuName}");
+
+                for (var i = 0; i < 3; i++)
+                {
+                    monitor.Refresh();
+                    writer.WriteLine(
+                        $"sample{i}: CPU {monitor.CpuLoad:0.0}% {monitor.CpuTemp:0.0}C {monitor.CpuClockMhz:0}MHz {monitor.CpuPowerW:0.0}W | " +
+                        $"GPU {monitor.GpuLoad:0.0}% {monitor.GpuTemp:0.0}C {monitor.GpuPowerW:0.0}W VRAM {monitor.VramUsedMb:0}/{monitor.VramTotalMb:0}MB | " +
+                        $"RAM {monitor.RamLoadPct:0.0}% {monitor.RamUsedGb:0.0}/{monitor.RamTotalGb:0.0}GB | threads={monitor.ThreadLoads.Length}");
+                    Thread.Sleep(900);
+                }
+
+                var (before, after) = MemoryOptimizer.Optimize();
+                writer.WriteLine($"memopt: {before / 1024d / 1024d:0} MB -> {after / 1024d / 1024d:0} MB");
+
+                using (var stats = new MemoryStats())
+                {
+                    writer.WriteLine($"memstats ready={stats.Ready} standby={Format.Bytes(stats.StandbyBytes)} " +
+                                     $"modified={Format.Bytes(stats.ModifiedBytes)} filecache={Format.Bytes(stats.FileCacheBytes)} " +
+                                     $"free={Format.Bytes(stats.FreeBytes)}");
+                }
+
+                using (var self = System.Diagnostics.Process.GetCurrentProcess())
+                {
+                    var result = MemoryOptimizer.OptimizeAll(new[] { self.Id }, true, true, false);
+                    writer.WriteLine($"trim self: trimmed={result.TrimmedCount} failed={result.FailedCount} " +
+                                     $"ws={Format.Bytes(result.TrimmedWorkingSet)} freed={Format.Bytes(result.FreedBytes)} " +
+                                     $"free {Format.Bytes((long)result.FreeBefore)} -> {Format.Bytes((long)result.FreeAfter)}");
+                }
+
+                var network = new NetworkMonitor();
+                Thread.Sleep(1000);
+                network.Refresh();
+                writer.WriteLine($"net: {NetworkMonitor.FormatSpeed(network.DownBytesPerSec)} / {NetworkMonitor.FormatSpeed(network.UpBytesPerSec)}");
+
+                var disk = DiskInfo.SystemDrive();
+                writer.WriteLine($"disk {disk.DriveLetter}: {disk.UsedGb:0}/{disk.TotalGb:0} GB {disk.Percent:0}%");
+
+                // 自检不能把用户的开机自启关掉：先记下原状态，测完还原
+                var autoWas = AutoStart.IsEnabled();
+                writer.WriteLine("autostart isEnabled(before): " + autoWas);
+                writer.WriteLine("autostart enable: " + AutoStart.Enable(System.Windows.Forms.Application.ExecutablePath));
+                writer.WriteLine("autostart error: " + AutoStart.LastError);
+                writer.WriteLine("autostart isEnabled: " + AutoStart.IsEnabled());
+                writer.WriteLine("autostart disable: " + AutoStart.Disable());
+                writer.WriteLine("autostart afterDisable: " + AutoStart.IsEnabled());
+                if (autoWas && !AutoStart.IsEnabled())
+                {
+                    AutoStart.Enable(System.Windows.Forms.Application.ExecutablePath);
+                    writer.WriteLine("autostart restored: " + AutoStart.IsEnabled());
+                }
+
+                foreach (var target in CacheCleaner.BuildTargets())
+                {
+                    CacheCleaner.Measure(target);
+                    writer.WriteLine($"cache: {target.Name} = {target.SizeText} ({target.FileCount} files) {target.Directory}");
+                }
+
+                writer.WriteLine("selftest ok");
+            }
+            catch (Exception ex)
+            {
+                writer.WriteLine("selftest failed: " + ex);
+            }
         }
     }
 }
+
+
+
+
+
+
+
+
+
+

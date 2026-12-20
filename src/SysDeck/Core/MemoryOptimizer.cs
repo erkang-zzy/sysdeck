@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -314,6 +314,5 @@ namespace SysDeck.Core
         public long FreedBytes { get; set; }
     }
 }
-
 
 

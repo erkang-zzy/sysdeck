@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Net.NetworkInformation;
 
 namespace SysDeck.Core
@@ -77,6 +77,5 @@ namespace SysDeck.Core
         }
     }
 }
-
 
 

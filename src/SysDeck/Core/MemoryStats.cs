@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
@@ -91,6 +91,5 @@ namespace SysDeck.Core
         private static extern int PdhCloseQuery(IntPtr query);
     }
 }
-
 
 

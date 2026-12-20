@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Runtime.InteropServices;
 
 namespace SysDeck.Core
@@ -122,6 +122,5 @@ namespace SysDeck.Core
         }
     }
 }
-
 
 

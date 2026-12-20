@@ -1,121 +1,174 @@
-using System;
+﻿using System;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace SysDeck.Core
 {
-    /// <summary>极简 ini 配置，放在 %APPDATA%\SysDeck\settings.ini，不引入 JSON 依赖。</summary>
     public sealed class AppSettings
     {
-        public bool AutoClean = true;
-        public int AutoCleanThreshold = 80;
-        /// <summary>自动清理最小间隔（分钟），照 SysPilot 的 AutoCleanIntervalMin。</summary>
-        public int AutoCleanIntervalMin = 30;
-        public bool ShowNetwork = true;
-        public int StripWidth = 340;
+        // 采样间隔固定在 3 秒（设置里不再开放，保留字段只为兼容老配置）
+        public int SampleIntervalMs { get; set; } = 3000;
 
-        public bool DesktopWidget;
-        public int WidgetX = -1;
-        public int WidgetY = -1;
-        public bool WidgetTopMost = true;
-        /// <summary>RTSS 兼容写入（需要本机装 RTSS；自研 OSD 出来后退成可选项，默认关）。</summary>
-        public bool RtssOsd;
-        /// <summary>自研游戏内 OSD（自己画的覆盖层，不依赖 RTSS）。</summary>
-        public bool OsdOverlay = true;
+        public bool TopMost { get; set; } = false;   // 默认不置顶：小长条上的图钉也在同一个开关上
 
-        /// <summary>空闲时把工作集交还系统（任务管理器里内存数字会变小，页面按需换回）。</summary>
-        public bool TrimIdle = true;
+        /// <summary>「默认不置顶」这条迁移只做一次：老配置文件里的 TopMost 会清掉，之后用户自己点图钉就照旧记住。</summary>
+        public bool PinDefaulted { get; set; } = false;
 
-        /// <summary>
-        /// 是否启用主板 / EC 传感器链（只为读风扇转速，实测多占约 8 MB）。
-        /// 笔记本基本读不到风扇，默认关；台式机或确认有 SuperIO 的机器可以开。
-        /// </summary>
-        public bool FanSensors;
+        /// <summary>小长条自己的图钉：true=常驻显示并置顶；false=不置顶，鼠标一离开就收成一条线。
+        /// 和主窗的 TopMost 分开存，两边互不影响。</summary>
+        public bool MiniPinned { get; set; } = true;
 
-        private static string Dir =>
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SysDeck");
+        /// <summary>MiniPinned 的迁移标记：老配置里没有这个字段时，沿用原来的置顶习惯。</summary>
+        public bool MiniPinnedSet { get; set; } = false;
 
-        private static string FilePath => Path.Combine(Dir, "settings.ini");
+        /// <summary>界面主题：0 毛玻璃 / 1 暗夜琥珀 / 2 暖砂陶土。</summary>
+        public int Theme { get; set; } = 2;   // SysDeck 默认暖砂
+
+        public bool ShowCpu { get; set; } = true;
+        public bool ShowGpu { get; set; } = true;
+        public bool ShowRam { get; set; } = true;
+        public bool ShowNetwork { get; set; } = true;
+        public bool ShowDisk { get; set; } = true;
+        public bool ShowThreads { get; set; } = true;
+        public bool ShowFps { get; set; } = true;
+        public bool ShowLatency { get; set; } = true;
+
+        /// <summary>阈值自动清理：默认关闭，内存占用到 85% 才清，两次之间至少隔 30 分钟。</summary>
+        public bool AutoCleanEnabled { get; set; } = false;
+        public int AutoCleanPercent { get; set; } = 85;
+        public int AutoCleanIntervalMin { get; set; } = 30;
+
+        public int WindowX { get; set; } = -1;
+        public int WindowY { get; set; } = -1;
+
+        /// <summary>底板透明度：0.4 明显透，1.0 完全实心。</summary>
+        public double Opacity { get; set; } = 0.92;
+
+        /// <summary>收起成小圆球后记住的位置（-1 表示还没拖过）。</summary>
+        public int BallX { get; set; } = -1;
+        public int BallY { get; set; } = -1;
+        public int BallEdge { get; set; } = 3;
+
+        /// <summary>小长条最后停在的位置（-1 表示还没拖过，用默认的贴任务栏上方居中）。</summary>
+        public int MiniX { get; set; } = -1;
+        public int MiniY { get; set; } = -1;
+
+        private static string FilePath => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "SysDeck", "settings.json");
+
+        private static readonly Regex Field = new Regex(
+            "\"([A-Za-z]+)\"\\s*:\\s*(true|false|-?[0-9]+(?:\\.[0-9]+)?)",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
         public static AppSettings Load()
         {
-            var s = new AppSettings();
-            var hasOverlayKey = false;
+            var settings = new AppSettings();
             try
             {
-                if (!File.Exists(FilePath)) return s;
+                if (!File.Exists(FilePath)) return settings;
 
-                foreach (var raw in File.ReadAllLines(FilePath, Encoding.UTF8))
+                foreach (Match match in Field.Matches(File.ReadAllText(FilePath)))
                 {
-                    var line = raw.Trim();
-                    if (line.Length == 0 || line.StartsWith("#")) continue;
-
-                    var i = line.IndexOf('=');
-                    if (i <= 0) continue;
-
-                    var key = line.Substring(0, i).Trim();
-                    var value = line.Substring(i + 1).Trim();
+                    var key = match.Groups[1].Value;
+                    var raw = match.Groups[2].Value;
+                    var isBool = raw == "true" || raw == "false";
+                    var isInt = !isBool && raw.IndexOf('.') < 0;
 
                     switch (key)
                     {
-                        case "auto_clean": s.AutoClean = value == "1"; break;
-                        case "threshold": if (int.TryParse(value, out var t)) s.AutoCleanThreshold = Math.Max(50, Math.Min(95, t)); break;
-                        case "clean_interval": if (int.TryParse(value, out var ci)) s.AutoCleanIntervalMin = Math.Max(1, Math.Min(720, ci)); break;
-                        case "show_net": s.ShowNetwork = value == "1"; break;
-                        // 400 是 M1 的老默认值，统一收到单行的 300
-                        case "width": if (int.TryParse(value, out var w)) s.StripWidth = Math.Max(240, Math.Min(520, w == 400 ? 340 : w)); break;
-                        case "widget": s.DesktopWidget = value == "1"; break;
-                        case "widget_x": if (int.TryParse(value, out var wx)) s.WidgetX = wx; break;
-                        case "widget_y": if (int.TryParse(value, out var wy)) s.WidgetY = wy; break;
-                        case "widget_top": s.WidgetTopMost = value != "0"; break;
-                        case "rtss_osd": s.RtssOsd = value != "0"; break;
-                        case "osd_overlay": s.OsdOverlay = value != "0"; hasOverlayKey = true; break;
-                        case "trim_idle": s.TrimIdle = value != "0"; break;
-                        case "fan_sensors": s.FanSensors = value == "1"; break;
+                        case "SampleIntervalMs": if (isInt) settings.SampleIntervalMs = int.Parse(raw); break;
+                        case "TopMost": if (isBool) settings.TopMost = raw == "true"; break;
+                        case "PinDefaulted": if (isBool) settings.PinDefaulted = raw == "true"; break;
+                        case "MiniPinned": if (isBool) settings.MiniPinned = raw == "true"; break;
+                        case "MiniPinnedSet": if (isBool) settings.MiniPinnedSet = raw == "true"; break;
+                        case "Theme": if (isInt) settings.Theme = int.Parse(raw); break;
+                        case "ShowCpu": if (isBool) settings.ShowCpu = raw == "true"; break;
+                        case "ShowGpu": if (isBool) settings.ShowGpu = raw == "true"; break;
+                        case "ShowRam": if (isBool) settings.ShowRam = raw == "true"; break;
+                        case "ShowNetwork": if (isBool) settings.ShowNetwork = raw == "true"; break;
+                        case "ShowDisk": if (isBool) settings.ShowDisk = raw == "true"; break;
+                        case "ShowThreads": if (isBool) settings.ShowThreads = raw == "true"; break;
+                        case "ShowFps": if (isBool) settings.ShowFps = raw == "true"; break;
+                        case "ShowLatency": if (isBool) settings.ShowLatency = raw == "true"; break;
+                        case "AutoCleanEnabled": if (isBool) settings.AutoCleanEnabled = raw == "true"; break;
+                        case "AutoCleanPercent": if (isInt) settings.AutoCleanPercent = int.Parse(raw); break;
+                        case "AutoCleanIntervalMin": if (isInt) settings.AutoCleanIntervalMin = int.Parse(raw); break;
+                        case "WindowX": if (isInt) settings.WindowX = int.Parse(raw); break;
+                        case "WindowY": if (isInt) settings.WindowY = int.Parse(raw); break;
+                        case "Opacity": if (!isBool && !isInt) settings.Opacity = double.Parse(raw, CultureInfo.InvariantCulture); break;
+                        case "BallX": if (isInt) settings.BallX = int.Parse(raw); break;
+                        case "BallY": if (isInt) settings.BallY = int.Parse(raw); break;
+                        case "BallEdge": if (isInt) settings.BallEdge = int.Parse(raw); break;
+                        case "MiniX": if (isInt) settings.MiniX = int.Parse(raw); break;
+                        case "MiniY": if (isInt) settings.MiniY = int.Parse(raw); break;
                     }
-                }
-
-                // 老配置里只有 rtss_osd：说明是自研 OSD 之前存的，统一改走自绘，RTSS 退成可选
-                if (!hasOverlayKey)
-                {
-                    s.OsdOverlay = true;
-                    s.RtssOsd = false;
                 }
             }
             catch
             {
-                // 配置读坏了就用默认值，不阻断启动
+                // 配置损坏时回落到默认值
             }
 
-            return s;
+            // 0.1.10 起默认不置顶：老配置里没有 PinDefaulted 就清一次置顶，只清这一次
+            if (!settings.PinDefaulted)
+            {
+                settings.TopMost = false;
+                settings.PinDefaulted = true;
+            }
+
+            // 0.2.2 起小长条和图钉独立：老配置没有 MiniPinned 就沿用原来的置顶习惯
+            if (!settings.MiniPinnedSet)
+            {
+                settings.MiniPinned = settings.TopMost;
+                settings.MiniPinnedSet = true;
+            }
+
+            return settings;
         }
 
         public void Save()
         {
             try
             {
-                Directory.CreateDirectory(Dir);
-                var sb = new StringBuilder();
-                sb.AppendLine("# SysDeck settings");
-                sb.AppendLine("auto_clean=" + (AutoClean ? "1" : "0"));
-                sb.AppendLine("threshold=" + AutoCleanThreshold.ToString(CultureInfo.InvariantCulture));
-                sb.AppendLine("clean_interval=" + AutoCleanIntervalMin.ToString(CultureInfo.InvariantCulture));
-                sb.AppendLine("show_net=" + (ShowNetwork ? "1" : "0"));
-                sb.AppendLine("width=" + StripWidth.ToString(CultureInfo.InvariantCulture));
-                sb.AppendLine("widget=" + (DesktopWidget ? "1" : "0"));
-                sb.AppendLine("widget_x=" + WidgetX.ToString(CultureInfo.InvariantCulture));
-                sb.AppendLine("widget_y=" + WidgetY.ToString(CultureInfo.InvariantCulture));
-                sb.AppendLine("widget_top=" + (WidgetTopMost ? "1" : "0"));
-                sb.AppendLine("rtss_osd=" + (RtssOsd ? "1" : "0"));
-                sb.AppendLine("osd_overlay=" + (OsdOverlay ? "1" : "0"));
-                sb.AppendLine("trim_idle=" + (TrimIdle ? "1" : "0"));
-                sb.AppendLine("fan_sensors=" + (FanSensors ? "1" : "0"));
-                File.WriteAllText(FilePath, sb.ToString(), Encoding.UTF8);
+                var dir = Path.GetDirectoryName(FilePath)!;
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+
+                var json = new StringBuilder();
+                json.Append("{\n");
+                json.Append("  \"SampleIntervalMs\": ").Append(3000).Append(",\n");
+                json.Append("  \"TopMost\": ").Append(TopMost ? "true" : "false").Append(",\n");
+                json.Append("  \"PinDefaulted\": ").Append(PinDefaulted ? "true" : "false").Append(",\n");
+                json.Append("  \"MiniPinned\": ").Append(MiniPinned ? "true" : "false").Append(",\n");
+                json.Append("  \"MiniPinnedSet\": ").Append(MiniPinnedSet ? "true" : "false").Append(",\n");
+                json.Append("  \"Opacity\": ").Append(Opacity.ToString("0.####", CultureInfo.InvariantCulture)).Append(",\n");
+                json.Append("  \"ShowCpu\": ").Append(ShowCpu ? "true" : "false").Append(",\n");
+                json.Append("  \"ShowGpu\": ").Append(ShowGpu ? "true" : "false").Append(",\n");
+                json.Append("  \"ShowRam\": ").Append(ShowRam ? "true" : "false").Append(",\n");
+                json.Append("  \"ShowNetwork\": ").Append(ShowNetwork ? "true" : "false").Append(",\n");
+                json.Append("  \"ShowDisk\": ").Append(ShowDisk ? "true" : "false").Append(",\n");
+                json.Append("  \"ShowThreads\": ").Append(ShowThreads ? "true" : "false").Append(",\n");
+                json.Append("  \"ShowFps\": ").Append(ShowFps ? "true" : "false").Append(",\n");
+                json.Append("  \"ShowLatency\": ").Append(ShowLatency ? "true" : "false").Append(",\n");
+                json.Append("  \"AutoCleanEnabled\": ").Append(AutoCleanEnabled ? "true" : "false").Append(",\n");
+                json.Append("  \"AutoCleanPercent\": ").Append(AutoCleanPercent).Append(",\n");
+                json.Append("  \"AutoCleanIntervalMin\": ").Append(AutoCleanIntervalMin).Append(",\n");
+                json.Append("  \"WindowX\": ").Append(WindowX).Append(",\n");
+                json.Append("  \"WindowY\": ").Append(WindowY).Append(",\n");
+                json.Append("  \"BallX\": ").Append(BallX).Append(",\n");
+                json.Append("  \"BallY\": ").Append(BallY).Append(",\n");
+                json.Append("  \"BallEdge\": ").Append(BallEdge).Append(",\n");
+                json.Append("  \"MiniX\": ").Append(MiniX).Append(",\n");
+                json.Append("  \"MiniY\": ").Append(MiniY).Append("\n");
+                json.Append("}\n");
+
+                File.WriteAllText(FilePath, json.ToString(), new UTF8Encoding(false));
             }
             catch
             {
-                // 配置写不进去不影响运行
+                // 保存失败不影响主流程
             }
         }
     }

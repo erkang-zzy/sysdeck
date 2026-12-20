@@ -1,0 +1,513 @@
+﻿using System;
+using System.Diagnostics;
+using System.IO.MemoryMappedFiles;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+namespace SysDeck.Core
+{
+    /// <summary>
+    /// 帧率读数。桌面程序没有官方接口能直接问"别的游戏现在多少帧"，所以走两条路：
+    /// 1) 装了 RTSS（微星小飞机自带的那个）就它的共享内存，读到的是真实游戏帧率，独占全屏也有效；
+    /// 2) 没装就用 DXGI 桌面复制数屏幕上每秒真正呈现了多少帧，窗口化/无边框游戏可用，
+    ///    上限是显示器刷新率，独占全屏拿不到（这时显示 --）。
+    /// 两条都失败就返回 -1，界面显示 "--"，绝不编数。
+    /// </summary>
+    public sealed class FpsMonitor : IDisposable
+    {
+        private const string SourceRtss = "RTSS";
+        private const string SourceEtw = "事件";
+        private const string SourceScreen = "屏幕";
+        private const string SourceNone = "无";
+
+        private readonly Thread _rtssThread;
+        private readonly Thread _dxgiThread;
+        private readonly EtwFps _etw = new();
+        private volatile bool _stopping;
+
+        private volatile int _rtssPid;
+        private volatile int _rtssFps = -1;
+        private int _rtssAt;
+
+        private volatile bool _dxgiAlive;
+        private volatile int _screenFps = -1;
+
+        /// <summary>最近一次读到的帧率；-1 表示没有可用数据。</summary>
+        public int Fps { get; private set; } = -1;
+
+        /// <summary>这个数是从哪来的：RTSS / 屏幕 / 无。</summary>
+        public string Source { get; private set; } = SourceNone;
+
+        /// <summary>自检用：DXGI 这条路的进度/错误，看出是哪一步不通。</summary>
+        public string Diag => _diag;
+
+        private volatile string _diag = "启动";
+        private static string _note = string.Empty;
+
+        public FpsMonitor()
+        {
+            _rtssThread = new Thread(RtssLoop) { IsBackground = true, Name = "SysDeck.Rtss" };
+            _dxgiThread = new Thread(DxgiLoop) { IsBackground = true, Name = "SysDeck.DxgiFps" };
+            _rtssThread.Start();
+            _dxgiThread.Start();
+        }
+
+        /// <summary>
+        /// 自己的进程号，进程活一辈子不会变。
+        /// 以前每次判断都在调 Process.GetCurrentProcess()——ETW 的 Present 事件一秒几十上百个，
+        /// 每个事件都开一个 Process 对象，句柄和 GC 全跟着涨，这里缓存一份。
+        /// </summary>
+        private static readonly int SelfPid = Process.GetCurrentProcess().Id;
+
+        /// <summary>由主窗定时器每秒调一次，按当前前台进程决定用哪个来源。</summary>
+        public void Refresh()
+        {
+            var pid = ForegroundPid();
+
+            var rtssFps = _rtssFps;
+            if (pid > 0 && pid == _rtssPid && rtssFps >= 0 &&
+                unchecked(Environment.TickCount - _rtssAt) < 3000)
+            {
+                Fps = rtssFps;
+                Source = SourceRtss;
+                return;
+            }
+
+            // ETW 数的是前台进程自己提交的帧，独占全屏也算数，优先用它
+            if (pid > 0 && _etw.TryGetFps(pid, out var etwFps))
+            {
+                Source = SourceEtw;
+                Fps = etwFps >= 1 ? etwFps : -1;   // 一帧没交就是没在渲染，显示 -- 而不是 0
+                return;
+            }
+
+            if (_dxgiAlive)
+            {
+                var screen = _screenFps;
+                // 桌面静止时呈现帧数会掉到 0，那不是"游戏 0 帧"，而是没在动，直接当作无数据
+                if (screen >= MinScreenFps)
+                {
+                    Fps = screen;
+                    Source = SourceScreen;
+                    return;
+                }
+
+                Source = SourceScreen;
+                Fps = -1;
+                return;
+            }
+
+            Fps = -1;
+            Source = _etw.Ready ? SourceEtw : SourceNone;
+        }
+
+        /// <summary>自检用：ETW 那条路的实时状态。</summary>
+        public string EtwDiag => _etw.Diag;
+
+        /// <summary>自检用：当前帧率最高的几个进程。</summary>
+        public System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<int, int>> EtwTop(int count) =>
+            _etw.Top(count);
+
+        /// <summary>屏幕呈现帧率低于这个值就当没有游戏在跑（桌面静止是正常的 0~几帧）。</summary>
+        private const int MinScreenFps = 12;
+
+        // ---------- RTSS 共享内存 ----------
+
+        private void RtssLoop()
+        {
+            while (!_stopping)
+            {
+                try
+                {
+                    ReadRtss();
+                }
+                catch
+                {
+                    _rtssPid = 0;
+                    _rtssFps = -1;
+                }
+
+                Thread.Sleep(600);
+            }
+        }
+
+        private void ReadRtss()
+        {
+            using var map = MemoryMappedFile.OpenExisting("RTSSSharedMemoryV2", MemoryMappedFileRights.Read);
+            using var view = map.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+
+            var entrySize = view.ReadInt32(8);
+            var arrayOffset = view.ReadInt32(12);
+            var arraySize = view.ReadInt32(16);
+
+            // 结构跟着 RTSS 版本变过，字段位置固定但 stride 会变，所以按头部给的 stride 走
+            if (entrySize < 300 || arrayOffset <= 0 || arraySize <= 0 || arraySize > 4096) return;
+
+            var pid = ForegroundPid();
+            if (pid <= 0) return;
+
+            for (var i = 0; i < arraySize; i++)
+            {
+                var at = arrayOffset + i * entrySize;
+                if (view.ReadInt32(at) != pid) continue;
+
+                var time0 = view.ReadInt32(at + 268);
+                var time1 = view.ReadInt32(at + 272);
+                var frames = view.ReadInt32(at + 276);
+                var span = time1 - time0;
+
+                _rtssFps = span > 0 ? (int)Math.Round(frames * 1000.0 / span) : -1;
+                _rtssPid = pid;
+                _rtssAt = Environment.TickCount;
+                return;
+            }
+
+            _rtssPid = 0;
+            _rtssFps = -1;
+        }
+
+        // ---------- DXGI 桌面复制数帧 ----------
+
+        private void DxgiLoop()
+        {
+            // 连续多少轮没能真正出帧。用来做退避：本机拿不到桌面复制时，
+            // 绝不能每 500ms 重建一次 D3D 设备——每次重建都会漏掉设备内部线程和句柄，
+            // 一晚上能漏出上万个线程、十几 GB 提交内存（0.1.16 之前的实测事故）。
+            var consecutive = 0;
+
+            while (!_stopping)
+            {
+                var ok = false;
+                var framesSeen = 0;
+                IntPtr device = IntPtr.Zero, context = IntPtr.Zero;
+                IDXGIOutputDuplication? duplication = null;
+                var frameInfo = IntPtr.Zero;
+
+                try
+                {
+                    if (CreateSession(out device, out context, out duplication) && duplication != null)
+                    {
+                        ok = true;
+                        _dxgiAlive = true;
+                        _diag = "dup=ok";
+                        frameInfo = Marshal.AllocHGlobal(256);
+
+                        var window = Stopwatch.StartNew();
+                        var frames = 0;
+
+                        while (!_stopping)
+                        {
+                            var hr = duplication.AcquireNextFrame(12, frameInfo, out var resource);
+                            if (hr == 0)
+                            {
+                                if (resource != IntPtr.Zero) Marshal.Release(resource);
+                                duplication.ReleaseFrame();
+                                frames++;
+                                framesSeen++;
+                            }
+                            else if (hr != DxgiErrorWaitTimeout)
+                            {
+                                break;   // ACCESS_LOST / 被其它抓屏软件抢占：结束这次会话，过一会儿重建
+                            }
+
+                            if (window.ElapsedMilliseconds >= 1000)
+                            {
+                                _screenFps = (int)Math.Round(frames * 1000.0 / window.ElapsedMilliseconds);
+                                frames = 0;
+                                window.Restart();
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    ok = false;
+                }
+                finally
+                {
+                    if (!ok) _diag = _note.Length > 0 ? _note : "异常";
+                    _dxgiAlive = false;
+                    _screenFps = -1;
+
+                    if (frameInfo != IntPtr.Zero) Marshal.FreeHGlobal(frameInfo);
+                    if (duplication != null)
+                    {
+                        try { Marshal.FinalReleaseComObject(duplication); } catch { /* 释放失败不影响重试 */ }
+                    }
+                    if (context != IntPtr.Zero) Marshal.Release(context);
+                    if (device != IntPtr.Zero) Marshal.Release(device);
+                }
+
+                if (_stopping) break;
+
+                // 真出过帧就把计数清零，回到 500ms 的正常节奏；
+                // 一帧没拿到（拿不到桌面复制、立刻 ACCESS_LOST）就逐级退避，
+                // 最坏情况 5 分钟才试一次，避免空转时不停重建 D3D 设备。
+                if (framesSeen >= 30) consecutive = 0;
+                else consecutive++;
+
+                Thread.Sleep(RetryDelay(consecutive));
+            }
+        }
+
+        /// <summary>没出帧时的重试间隔：500ms → 1s → 2s → 5s → 15s → 60s → 5min。</summary>
+        private static int RetryDelay(int consecutive)
+        {
+            if (consecutive <= 0) return 500;
+            if (consecutive == 1) return 1000;
+            if (consecutive == 2) return 2000;
+            if (consecutive == 3) return 5000;
+            if (consecutive <= 5) return 15000;
+            if (consecutive <= 7) return 60000;
+            return 300000;
+        }
+
+        /// <summary>把 RCW 彻底放掉；指针引用另算，别只放一边。</summary>
+        private static void ReleaseCom(object? obj)
+        {
+            if (obj == null) return;
+            try
+            {
+                if (Marshal.IsComObject(obj)) Marshal.FinalReleaseComObject(obj);
+            }
+            catch
+            {
+                // 已经释放过就算了
+            }
+        }
+
+        private const int DxgiErrorWaitTimeout = unchecked((int)0x887A0027);
+
+        private static bool CreateSession(out IntPtr device, out IntPtr context,
+            out IDXGIOutputDuplication? duplication)
+        {
+            duplication = null;
+            context = IntPtr.Zero;
+            _note = "d3d 未创建设备";
+
+            // D3D_DRIVER_TYPE_HARDWARE = 1，BGRA 支持是桌面复制的前提
+            var hr = D3D11CreateDevice(IntPtr.Zero, 1, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7,
+                out device, out _, out context);
+            if (hr < 0 || device == IntPtr.Zero)
+            {
+                if (context != IntPtr.Zero)
+                {
+                    Marshal.Release(context);
+                    context = IntPtr.Zero;
+                }
+
+                _note = $"d3d=0x{hr:X8}";
+                return false;
+            }
+
+            // 下面每一个 QueryInterface 出来的指针、每一个 RCW 都要在 finally 里放掉。
+            // 以前这条路径失败时只放设备、不放这些，每次重建就漏一份引用和一份设备内部线程。
+            var dxgiDevicePtr = IntPtr.Zero;
+            var adapterPtr = IntPtr.Zero;
+            var output1Ptr = IntPtr.Zero;
+
+            try
+            {
+                var iidDxgiDevice = IidDxgiDeviceId;
+                if (Marshal.QueryInterface(device, ref iidDxgiDevice, out dxgiDevicePtr) != 0 ||
+                    dxgiDevicePtr == IntPtr.Zero)
+                {
+                    _note = "未拿到 IDXGIDevice";
+                    return false;
+                }
+
+                var dxgiDevice = (IDXGIDevice)Marshal.GetTypedObjectForIUnknown(dxgiDevicePtr, typeof(IDXGIDevice));
+                try
+                {
+                    if (dxgiDevice.GetAdapter(out adapterPtr) != 0 || adapterPtr == IntPtr.Zero)
+                    {
+                        _note = "未拿到 Adapter";
+                        return false;
+                    }
+
+                    var adapter = (IDXGIAdapter)Marshal.GetTypedObjectForIUnknown(adapterPtr, typeof(IDXGIAdapter));
+                    try
+                    {
+                        var iidOutput1 = IidOutput1Id;
+                        var last = "没有输出";
+
+                        for (uint i = 0; i < 4; i++)
+                        {
+                            if (adapter.EnumOutputs(i, out var outputPtr) != 0) break;
+
+                            try
+                            {
+                                if (Marshal.QueryInterface(outputPtr, ref iidOutput1, out output1Ptr) != 0 ||
+                                    output1Ptr == IntPtr.Zero)
+                                {
+                                    last = "未拿到 IDXGIOutput1";
+                                    continue;
+                                }
+
+                                var output1 = (IDXGIOutput1)Marshal.GetTypedObjectForIUnknown(
+                                    output1Ptr, typeof(IDXGIOutput1));
+                                try
+                                {
+                                    var dupPtr = IntPtr.Zero;
+                                    var dupHr = output1.DuplicateOutput(device, out dupPtr);
+                                    if (dupHr == 0 && dupPtr != IntPtr.Zero)
+                                    {
+                                        duplication = (IDXGIOutputDuplication)Marshal.GetTypedObjectForIUnknown(
+                                            dupPtr, typeof(IDXGIOutputDuplication));
+                                        _note = "dup=ok";
+                                        return duplication != null;
+                                    }
+
+                                    if (dupPtr != IntPtr.Zero) Marshal.Release(dupPtr);
+                                    last = $"dup=0x{dupHr:X8}";
+                                }
+                                finally
+                                {
+                                    ReleaseCom(output1);
+                                    if (output1Ptr != IntPtr.Zero)
+                                    {
+                                        Marshal.Release(output1Ptr);
+                                        output1Ptr = IntPtr.Zero;
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                if (outputPtr != IntPtr.Zero) Marshal.Release(outputPtr);
+                            }
+                        }
+
+                        _note = last;
+                        return false;
+                    }
+                    finally
+                    {
+                        ReleaseCom(adapter);
+                        if (adapterPtr != IntPtr.Zero)
+                        {
+                            Marshal.Release(adapterPtr);
+                            adapterPtr = IntPtr.Zero;
+                        }
+                    }
+                }
+                finally
+                {
+                    ReleaseCom(dxgiDevice);
+                    if (dxgiDevicePtr != IntPtr.Zero)
+                    {
+                        Marshal.Release(dxgiDevicePtr);
+                        dxgiDevicePtr = IntPtr.Zero;
+                    }
+                }
+            }
+            catch
+            {
+                _note = "创建会话异常";
+                ReleaseCom(duplication);
+                duplication = null;
+                throw;
+            }
+        }
+
+        private static readonly Guid IidDxgiDeviceId = new("54ec77fa-1377-44e6-8c32-88fd5f44c84c");
+        private static readonly Guid IidOutput1Id = new("00cddea8-939b-4b83-a340-a685226666cc");
+
+        [DllImport("d3d11.dll")]
+        private static extern int D3D11CreateDevice(IntPtr adapter, int driverType, IntPtr software, uint flags,
+            IntPtr featureLevels, uint featureLevelCount, uint sdkVersion,
+            out IntPtr device, out int featureLevel, out IntPtr context);
+
+        // 下面几个接口只用到个别方法，声明顺序必须和原生 vtable 对齐；
+        // 不调用的槽位用占位方法填住，签名无所谓，位置错了才会崩。
+
+        [ComImport, Guid("54ec77fa-1377-44e6-8c32-88fd5f44c84c"),
+         InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IDXGIDevice
+        {
+            void Slot0();
+            void Slot1();
+            void Slot2();
+            void Slot3();
+            [PreserveSig] int GetAdapter(out IntPtr adapter);
+        }
+
+        [ComImport, Guid("2411e7e1-12ac-4ccf-bd14-9798e8534dc0"),
+         InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IDXGIAdapter
+        {
+            void Slot0();
+            void Slot1();
+            void Slot2();
+            void Slot3();
+            [PreserveSig] int EnumOutputs(uint index, out IntPtr output);
+        }
+
+        [ComImport, Guid("00cddea8-939b-4b83-a340-a685226666cc"),
+         InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IDXGIOutput1
+        {
+            void Slot0();
+            void Slot1();
+            void Slot2();
+            void Slot3();      // IDXGIObject 的 4 个
+            void Slot4();      // IDXGIDeviceSubObject::GetDevice
+            void Slot5();
+            void Slot6();
+            void Slot7();
+            void Slot8();
+            void Slot9();
+            void Slot10();
+            void Slot11();
+            void Slot12();
+            void Slot13();
+            void Slot14();
+            void Slot15();
+            void Slot16();     // IDXGIOutput 的 12 个
+            [PreserveSig] int DuplicateOutput(IntPtr device, out IntPtr duplication);
+        }
+
+        [ComImport, Guid("191cfac3-a341-470d-b26e-a864f428319c"),
+         InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IDXGIOutputDuplication
+        {
+            void Slot0();      // GetDesc
+            [PreserveSig] int AcquireNextFrame(uint timeoutMs, IntPtr frameInfo, out IntPtr resource);
+            void Slot2();      // GetFrameDirtyRects
+            void Slot3();      // GetFrameMoveRects
+            [PreserveSig] int ReleaseFrame();
+            void Slot5();      // Disconnect
+        }
+
+        // ---------- 前台进程 ----------
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+        private static int ForegroundPid()
+        {
+            try
+            {
+                var hwnd = GetForegroundWindow();
+                if (hwnd == IntPtr.Zero) return 0;
+                GetWindowThreadProcessId(hwnd, out var pid);
+                return pid == (uint)SelfPid ? 0 : (int)pid;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        public void Dispose()
+        {
+            _stopping = true;
+
+            try { _rtssThread.Join(300); } catch { /* 退出时等不到就算了 */ }
+            try { _dxgiThread.Join(800); } catch { /* 同上 */ }
+            try { _etw.Dispose(); } catch { /* 同上 */ }
+        }
+    }
+}

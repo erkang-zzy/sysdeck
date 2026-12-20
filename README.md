@@ -1,93 +1,58 @@
 # SysDeck
 
-一个常驻托盘的系统仪表 + 内存清理器，把四件事合到一个小程序里：任务栏细条读数、桌面悬浮条、游戏内 OSD、内存深度清理；视觉照 SysPilot「暖砂」风格。
+Windows 桌面小管家：硬件读数常驻显示 + 内存/缓存优化。
+内核直接以 SysPilot 0.2.6 为底（主窗 / 岛面板 / 桌面小长条 / 内存与缓存页 / 三套主题 / 自更新框架），
+再往上融合 RTSS 式游戏内 OSD、TrafficMonitor 式任务栏条等能力。
 
-- 底座：SysPilot v0.2.6 的采集与清理核心（.NET Framework 4.8 / WinForms）
-- 当前阶段：**M6 已完成**（设置面板：自绘开关/滑杆，改动即时生效）
-- 当前版本：0.1.0（尚未发布）
-- 目标：小而精，单 exe；常驻内存 ≤ 60 MB；空闲 CPU ≤ 0.5%
-- 运行时不依赖任何第三方程序（传感器库 LibreHardwareMonitor 静态编入 exe）
-
-## 功能
-
-| 模块 | 说明 | 状态 |
-|---|---|---|
-| 任务栏条 | 独立置顶窗（A 方案），磨砂玻璃底板，单行 32px 高、宽度按内容自适应；Win11 图标居中时贴图标区左边，Win10 居左时塞任务列表与托盘之间的空隙 | 可用 |
-| 弹层 | 点条展开：内存大字、进度条、可释放量、风扇、一键清理、隐藏/退出；点面板外收起 | 可用 |
-| 桌面小长条 | 托盘菜单开启，细横条（约 300×32），可拖动、记住位置；CPU/GPU/RAM + 温度，右端「加速」「顶」两个开关 | 可用 |
-| 游戏内 OSD（自研） | 自己画的置顶分层窗：点击穿透、不抢焦点、无亚克力；前台出现全屏窗口（无边框/窗口化全屏）时在左上角浮出两行数据，切回桌面自动收起 | 可用 |
-| 游戏内 OSD · RTSS 兼容 | 可选：往 RTSS 共享内存写一行纯 ASCII（1 号槽，owner=SysDeck），独占全屏 + 已装 RTSS 时才有意义 | 可选，默认关 |
-| 深度清理 | 复用 SysPilot「一键加速」三段：工作集 → 系统缓存 → 注册表缓存 | 可用（管理员下完整） |
-| 设置面板 | 托盘菜单「设置…」或点条弹层底部「设置」打开；自绘开关与滑杆管理自动清理、阈值、间隔、条宽、网速、OSD、桌面条、开机自启，改完即时生效 | 可用 |
-| 定时阈值清理 | 照 SysPilot：每 15 秒查一次，内存 ≥ 阈值且距上次 ≥ 间隔（默认 30 分钟）就静默清缓存；全屏时跳过 | 可用 |
+当前版本 **0.1.0**（M8 换芯完成，功能融合待做）。
 
 ## 构建
 
-```powershell
-dotnet build -c Debug    # 调试版：asInvoker，方便自动起停
-dotnet build -c Release  # 发布版：requireAdministrator（深度清理 + 全传感器）
+```
+dotnet build src\SysDeck\SysDeck.csproj -c Release
 ```
 
-产物：`src/SysDeck/bin/<Config>/net48/SysDeck.exe`
+产物：`src\SysDeck\bin\Release\net48\SysDeck.exe`（单文件，约 3.7 MB，Costura 内嵌依赖）。
+
+运行前先 `Stop-Process -Name SysDeck -Force`，否则 exe 被占用、编译覆盖会失败。
+
+## 自检快照（改界面必跑）
+
+```
+SysDeck.exe --snapshot "$env:TEMP\sysdeck-snap"
+```
+
+需要临时目录前缀（程序只认 `%TEMP%` 下的路径），一次性导出主窗、岛面板、小长条、内存页、缓存页、详情页、确认框等 20+ 张界面图与几何断言文本，跑完自动还原配置。
+其它自检开关：`--selftest`（全量断言）、`--leaktest`、`--poptest`、`--balltest <dir>`、`--starttest <dir>`、`--hovertest <dir>`、`--fpsprobe <秒>`、`--hwsplit`。
 
 ## 配置
 
-`%APPDATA%\SysDeck\settings.ini`
+`%APPDATA%\SysDeck\settings.json`（SysPilot 同一套，键名未改）。主题：0 毛玻璃 / 1 暗夜 / 2 暖砂（默认 2）。
 
-```ini
-auto_clean=1          # 自动深度清理
-threshold=80          # 触发阈值（内存占用 %）
-clean_interval=30     # 自动清理最小间隔（分钟）
-show_net=1            # 任务栏条显示网速
-width=340             # 任务栏条宽度上限（实际按内容自适应）
-widget=0              # 桌面悬浮窗
-widget_x=-1           # 桌面小长条位置（-1 = 默认右上）
-widget_y=-1
-widget_top=1          # 悬浮窗置顶
-osd_overlay=1         # 自研游戏内 OSD
-rtss_osd=0            # RTSS 兼容写入（需本机装 RTSS）
-trim_idle=1           # 空闲时把工作集交还系统（任务管理器内存数字变小）
-fan_sensors=0         # 开主板/EC 传感器链读风扇（多占约 8 MB，笔记本一般读不到）
-```
-
-老配置（只有 `rtss_osd`）会自动迁移到自研 OSD 并关掉 RTSS 兼容，避免两个 OSD 叠在一起。
-
-## 内存
-
-实测（同机静置 15 秒取中位数）：
-
-| 版本 | 工作集 | 私有内存 |
-|---|---|---|
-| Debug | 123 MB | 81 MB |
-| Release | 99 MB | 65 MB |
-| Release + 静置 1 分钟后空闲回收 | 18–28 MB | ~68 MB |
-
-构成大头是 LHM 传感器树（CPU+GPU 约 35 MB，主板/EC 约 8 MB），WinForms + GDI+ 本体约 39 MB。
-彻底换成自写采集（PDH 热区 + NVML）能降到 63 MB / 39 MB，但跨硬件兼容性会变差，暂未做，详见 `docs/M7-内存瘦身.md`。
-
-## 易踩的坑
-
-分层窗口（`GlassForm`）刚 `Show()` 时第一次 `UpdateLayeredWindow` 可能不生效，表现为窗口"可见但透明、点一下才出现"；已用 `RenderSoon()` 隔 70ms 补推 3 帧解决，新增自绘窗体沿用即可。
+M1–M7 那版用的是 `settings.ini`，现在已经不读它了。
 
 ## 目录
 
 ```
-docs/      研究报告、决策记录、M0 验证记录、M1-M2/M3/M4/M5 实现记录
-src/       主程序
-tools/     M0 探针（传感器 / RTSS / 任务栏方案）
-keys/      更新签名密钥（私钥不进仓库）
+src/SysDeck/Core/   FastStats、HardwareMonitor(LHM)、CacheCleaner、MemoryOptimizer、
+                    NetworkMonitor、DiskInfo、FpsMonitor/EtwFps、LatencyMonitor、
+                    AppSettings、AutoStart、Updater、CaptureGuard
+src/SysDeck/UI/     MainForm（主窗）、IslandPanel（岛面板）、MiniBar（桌面小长条）、
+                    BallForm、DetailForm、MemoryForm、CacheForm、Glass/GlassDialog、
+                    Theme（三套）、Glyph、ThemedMenu、NoticeForm、ConfirmForm
+docs/               研究报告、决策记录、M0 验证、M1–M7 自写版记录、M8 换芯记录
+tools/              M0 探针、内存测量/曲线脚本、界面快照（tools/M0/out/m8）
 ```
 
 ## 已知限制
 
-- 风扇转速：需要 `fan_sensors=1` 打开主板/EC 传感器链（多占约 8 MB）。本机联想 LNVNB161216 没有 SuperIO、EC 也不暴露，开了也读不到，界面固定显示 `--`；台式机/开放 SuperIO 的机器才有数。
-- 自研 OSD 只在「无边框 / 窗口化全屏」可见；独占全屏由系统合成器独占，任何窗口都盖不上去（要那种场景只能开 RTSS 兼容写入）。
+- 风扇转速：本机联想 LNVNB161216 没有 SuperIO、EC 也不暴露，界面固定 `--`；换开放 SuperIO 的机器才有数。
+- 独占全屏下任何窗口都盖不上（系统合成器限制），游戏内读数的方案见功能融合阶段。
+- 自更新源还没配：`Updater.BaseUrl` 为空，检查更新只会提示"未配置更新源"，不会联网。
 - 任务栏透明（TranslucentTB 那类）不做：Win11 任务栏是 XAML 岛，实测对它打亚克力无效，不注入 explorer 无从下手。
-- 非管理员运行时 CPU 温度可能读不到（Release 版自动提权）。
 
 ## 开发约定
 
-- 版本号三段式，patch 逢十进一，minor 不进位（需明确指令）。
-- 未经明确指令不改版本号、不打包、不发版。
-- 每次发版前先跑自检并做代码自查。
+- 版本号三段式，patch 逢十进一；未经明确指令不改版本号、不打包、不发版。
+- 发版前先跑自检并做代码自查。
 - 只借鉴公开接口与实现思路，不复制 GPL 代码。
