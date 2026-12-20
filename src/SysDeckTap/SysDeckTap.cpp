@@ -271,6 +271,18 @@ class TapSite : public IObjectWithSite, public IVisualTreeServiceCallback2
         {
             _bgHandle = element.Handle;
             _bgApplied = TRUE;
+            // 把 TaskbarBackground 这个对象也留住：它的 Background 才是系统原生刷子，
+            // "关"档要还原就靠它，比自己抓一次 Fill 靠谱（别的副本可能已经把 Fill 改成我们的刷子了）
+            if (_diag)
+            {
+                IInspectable* obj = nullptr;
+                if (SUCCEEDED(_diag->GetIInspectableFromHandle(element.Handle, &obj)) && obj)
+                {
+                    if (_bgObj) _bgObj->Release();
+                    _bgObj = obj;
+                    Log(L"留住 TaskbarBackground 对象，供还原原生刷用");
+                }
+            }
         }
 
         // TaskbarBackground 下面是 Grid(模板根) -> Rectangle BackgroundFill / BackgroundStroke。
@@ -469,21 +481,82 @@ private:
         return brush;
     }
 
+    /// <summary>
+    /// 系统原生刷子：从 TaskbarBackground 自己的 Background 拿。
+    /// 我们不能只信"第一次见到的 Fill"——explorer 里可能常驻着几个版本的副本，
+    /// 老副本先把 Fill 换成了我们的亚克力刷子，新副本再抓就把"自己的刷子"当成原生了，
+    /// 于是"关"和"亚克力"看起来一模一样。
+    /// </summary>
+    IBrush* NativeBrush()
+    {
+        if (!_bgObj) return nullptr;
+
+        ABI::Windows::UI::Xaml::Controls::IPanel* panel = nullptr;
+        if (SUCCEEDED(_bgObj->QueryInterface(__uuidof(ABI::Windows::UI::Xaml::Controls::IPanel), (void**)&panel)) && panel)
+        {
+            IBrush* brush = nullptr;
+            HRESULT hr = panel->get_Background(&brush);
+            panel->Release();
+            if (SUCCEEDED(hr) && brush) return brush;
+        }
+
+        ABI::Windows::UI::Xaml::Controls::IControl* ctrl = nullptr;
+        if (SUCCEEDED(_bgObj->QueryInterface(__uuidof(ABI::Windows::UI::Xaml::Controls::IControl), (void**)&ctrl)) && ctrl)
+        {
+            IBrush* brush = nullptr;
+            HRESULT hr = ctrl->get_Background(&brush);
+            ctrl->Release();
+            if (SUCCEEDED(hr) && brush) return brush;
+        }
+
+        Log(L"取原生刷失败：TaskbarBackground 既不是 Panel 也不是 Control");
+        return nullptr;
+    }
+
+    /// <summary>这个刷子是不是我们自己造的那种（亚克力 243,244,246@0.30 / 模糊 白@0.00）。</summary>
+    bool IsOurBrush(IBrush* brush)
+    {
+        if (!brush) return false;
+        ABI::Windows::UI::Xaml::Media::IAcrylicBrush* ab = nullptr;
+        if (FAILED(brush->QueryInterface(__uuidof(ABI::Windows::UI::Xaml::Media::IAcrylicBrush), (void**)&ab)) || !ab)
+            return false;
+
+        ABI::Windows::UI::Color c = {};
+        double opacity = -1;
+        ab->get_TintColor(&c);
+        ab->get_TintOpacity(&opacity);
+        ab->Release();
+
+        const bool ourAcrylic = c.R == 243 && c.G == 244 && c.B == 246 && opacity > 0.29 && opacity < 0.31;
+        const bool ourBlur = c.R == 255 && c.G == 255 && c.B == 255 && opacity >= 0.0 && opacity < 0.01;
+        return ourAcrylic || ourBlur;
+    }
+
     // 对 BackgroundFill / BackgroundStroke 应用当前档位（直接打在对象上，不依赖诊断句柄）
     void ApplyShape(ABI::Windows::UI::Xaml::Shapes::IShape* shape, const wchar_t* tag)
     {
         if (!shape) return;
 
-        // 第一次见到时记下原生刷子，供"关闭"档 / 显示细线时还原
+        // 第一次见到时记下原生刷子，供"关闭"档 / 显示细线时还原。
+        // 但要先认出"这不是原生，是我们自己上一版刷上去的"——executor 里可能常驻着老副本，
+        // 它把 Fill 换成我们的亚克力后，新副本再把 Fill 记成"原生"，于是"关"和"亚克力"一模一样。
         bool isStroke = lstrcmpW(tag, L"BackgroundStroke") == 0;
         if (!isStroke && !_hasOrigFill)
         {
             IBrush* orig = nullptr;
             if (SUCCEEDED(shape->get_Fill(&orig)))
             {
-                _origFill = orig;
-                _hasOrigFill = TRUE;
-                Log(L"记下原生 Fill 刷=%p", orig);
+                if (IsOurBrush(orig))
+                {
+                    Log(L"看到的 Fill 是我们自己刷的亚克力/模糊，不当原生记（%p）", orig);
+                    if (orig) orig->Release();
+                }
+                else
+                {
+                    _origFill = orig;
+                    _hasOrigFill = TRUE;
+                    Log(L"记下原生 Fill 刷=%p", orig);
+                }
             }
         }
         if (isStroke && !_hasOrigStroke)
@@ -503,8 +576,24 @@ private:
         HRESULT hr;
         if (lstrcmpW(g_mode, L"off") == 0 || (isStroke && g_showLine))
         {
-            hr = shape->put_Fill(isStroke ? _origStroke : _origFill);
-            Log(L"[%s] 档位 %s -> 还原原生刷 hr=0x%08X", tag, g_mode, hr);
+            // 优先用系统原生刷子（TaskbarBackground.Background），它一定没被我们改过；
+            // 拿不到才退回第一次见到的那个 Fill
+            IBrush* native = nullptr;
+            bool owned = false;
+            if (isStroke)
+            {
+                native = _origStroke;
+            }
+            if (!native)
+            {
+                native = NativeBrush();
+                owned = native != nullptr;
+            }
+            if (!native) native = isStroke ? _origStroke : _origFill;
+
+            hr = shape->put_Fill(native);
+            Log(L"[%s] 档位 %s -> 还原原生刷 %p hr=0x%08X", tag, g_mode, native, hr);
+            if (owned && native) native->Release();
         }
         else if (isStroke)
         {
@@ -574,6 +663,7 @@ private:
     ICoreDispatcher* _dispatcher = nullptr;
     InstanceHandle _fillHandle = 0;
     InstanceHandle _strokeHandle = 0;
+    IInspectable* _bgObj = nullptr;
     ABI::Windows::UI::Xaml::Shapes::IShape* _fillShape = nullptr;
     ABI::Windows::UI::Xaml::Shapes::IShape* _strokeShape = nullptr;
 };
@@ -618,6 +708,32 @@ private:
 };
 
 static volatile LONG g_watchStarted = 0;
+static wchar_t g_selfName[MAX_PATH] = {};
+
+/// <summary>explorer 里是不是有比我们更新的副本（tap-current.txt 指向别人）：有的话老副本该退场。</summary>
+static bool Superseded()
+{
+    if (!g_selfName[0]) return false;
+    wchar_t base[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH) == 0) return false;
+    wchar_t cur[MAX_PATH] = {};
+    StringCchPrintfW(cur, MAX_PATH, L"%s\\SysDeck\\tap-current.txt", base);
+
+    HANDLE f = CreateFileW(cur, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    char raw[128] = {};
+    DWORD got = 0;
+    ReadFile(f, raw, 120, &got, nullptr);
+    CloseHandle(f);
+    if (got == 0) return false;
+
+    wchar_t want[MAX_PATH] = {};
+    MultiByteToWideChar(CP_UTF8, 0, raw, (int)(got < 120 ? got : 120), want, MAX_PATH);
+    for (int i = 0; i < MAX_PATH && want[i]; i++)
+        if (want[i] == L'\r' || want[i] == L'\n' || want[i] == L' ') { want[i] = 0; break; }
+    return want[0] && lstrcmpiW(want, g_selfName) != 0;
+}
 
 static DWORD WINAPI ModeWatch(LPVOID)
 {
@@ -626,10 +742,33 @@ static DWORD WINAPI ModeWatch(LPVOID)
     // 界面写完档位文件会敲这个事件：一敲就醒，不必干等轮询。
     // 拿不到事件（旧界面 / 权限不对）就退化成 400ms 兜底轮询，行为不变。
     HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, L"Local\\SysDeckTapWake");
+    int tick = 0;
     for (;;)
     {
         WaitForSingleObject(wake, 400);
         Sleep(12);   // 等写文件那边落盘
+
+        // 每 2 秒看一次：有更新的副本了就先把刷子还原成原生，再退场。
+        // 不退场的话两个副本会互相把对方的刷子当成"原生"，最后"关"还原出来还是我们的亚克力。
+        if (++tick % 5 == 0 && Superseded())
+        {
+            Log(L"发现更新的副本，还原原生刷后退出");
+            lstrcpynW(g_mode, L"off", 24);
+            if (TapSite* site = g_site)
+            {
+                if (ICoreDispatcher* disp = site->Dispatcher())
+                {
+                    ABI::Windows::Foundation::IAsyncAction* act = nullptr;
+                    auto handler = new ModeHandler();
+                    disp->RunAsync(ABI::Windows::UI::Core::CoreDispatcherPriority_Normal, handler, &act);
+                    if (act) act->Release();
+                    handler->Release();
+                }
+            }
+            Sleep(150);
+            return 0;
+        }
+
         // 文件里读到的档位和内存里不同，ReadModeFromDisk 会把 g_modeDirty 置 1
         wchar_t before[24] = {};
         lstrcpynW(before, g_mode, 24);
@@ -699,6 +838,7 @@ static DWORD WINAPI Worker(LPVOID)
         GetModuleFileNameW(selfPin, self, MAX_PATH);
         wchar_t* selfName = wcsrchr(self, L'\\');
         selfName = selfName ? selfName + 1 : self;
+        lstrcpynW(g_selfName, selfName, MAX_PATH);   // 之后 ModeWatch 定期自查"我是不是被顶掉了"
 
         wchar_t base[MAX_PATH] = {};
         GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
