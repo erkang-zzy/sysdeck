@@ -620,13 +620,31 @@ namespace SysDeck.UI
             using (var ring = new Pen(pal.Accent, 1.6f))
                 g.DrawEllipse(ring, cx - 5.2f, knobY - 5.2f, 10.4f, 10.4f);
 
-            // 竖写的字：整段旋转 -90°，自下往上读，贴在滑条右边
-            var state = g.Save();
-            g.TranslateTransform(WidthLogical - 20f, RailBottom);
-            g.RotateTransform(-90f);
-            TextOut(g, $"透明度 {(int)Math.Round(_main.Settings.Opacity * 100)}%", _fSection, pal.TextMuted,
-                new RectangleF(0f, 0f, RailBottom - RailTop, 12f), ContentAlignment.MiddleLeft);
-            g.Restore(state);
+            // 竖写的字：一个字一个字正着往下摞（不旋转），整体按滑条高度居中
+            DrawVerticalCaption(g, $"透明度 {(int)Math.Round(_main.Settings.Opacity * 100)}%",
+                WidthLogical - 14f, pal);
+        }
+
+        /// <summary>
+        /// 竖排说明字：逐字正着从上往下排（不是把整行旋转过去），
+        /// 整摞按滑条上下中点垂直居中；空格只占一格位置不画。
+        /// </summary>
+        private void DrawVerticalCaption(Graphics g, string text, float cx, Palette pal)
+        {
+            const float step = 13f;
+            const float cellH = 11f;
+
+            var total = text.Length * step;
+            var startY = (RailTop + RailBottom) / 2f - total / 2f;
+
+            for (var i = 0; i < text.Length; i++)
+            {
+                if (text[i] == ' ') continue;
+
+                TextOut(g, text[i].ToString(), _fSection, pal.TextMuted,
+                    new RectangleF(cx - 8f, startY + i * step, 16f, cellH),
+                    ContentAlignment.MiddleCenter);
+            }
         }
 
         /// <summary>小胶囊开关（32×17），设置格子和自动清理标题行共用。</summary>
