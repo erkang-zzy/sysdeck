@@ -615,25 +615,30 @@ namespace SysDeck.UI{
             root.DropDownItems.Add(line);
             root.DropDownItems.Add(ThemedMenu.Item("全部恢复跟随全局", ClearTaskbarOverrides));
 
-            // 每次拉开菜单按当前设置刷一遍勾
+            // 每次拉开菜单按当前设置刷一遍勾；文字没变就别赋值——赋一次等于重排一次，菜单一多就是卡顿
             root.DropDownOpening += (_, _) =>
             {
+                var opts = new[] { -1, TaskbarGlass.ModeOff, TaskbarGlass.ModeClear, TaskbarGlass.ModeBlur, TaskbarGlass.ModeAcrylic };
                 foreach (var (parent, state, items) in stateChildren)
                 {
                     var set = TaskbarState.OverrideOf(_settings, state);
-                    var opts = new[] { -1, TaskbarGlass.ModeOff, TaskbarGlass.ModeClear, TaskbarGlass.ModeBlur, TaskbarGlass.ModeAcrylic };
                     for (var i = 0; i < opts.Length; i++)
-                        items[i].Text = Dot(set == opts[i]) + (opts[i] < 0 ? "跟随全局" : TaskbarGlass.NameOf(opts[i]));
-                    parent.Text = TaskbarState.NameOf(state);
+                    {
+                        var text = Dot(set == opts[i]) + (opts[i] < 0 ? "跟随全局" : TaskbarGlass.NameOf(opts[i]));
+                        if (items[i].Text != text) items[i].Text = text;
+                    }
                 }
 
                 var cur = TaskbarState.Current();
                 var hit = TaskbarState.OverrideOf(_settings, cur);
                 var global = _settings.TaskbarEnabled ? TaskbarGlass.NameOf(_settings.TaskbarGlassMode) : "关";
-                nowItem.Text = hit >= 0
+                var nowText = hit >= 0
                     ? "当前：" + TaskbarState.NameOf(cur) + "（用它设的 " + TaskbarGlass.NameOf(hit) + "）"
                     : "当前：" + TaskbarState.NameOf(cur) + "（跟随全局：" + global + "）";
-                line.Text = Tick(_settings.TaskbarLine) + "显示任务栏细线";
+                if (nowItem.Text != nowText) nowItem.Text = nowText;
+
+                var lineText = Tick(_settings.TaskbarLine) + "显示任务栏细线";
+                if (line.Text != lineText) line.Text = lineText;
             };
 
             return root;
@@ -1531,6 +1536,16 @@ namespace SysDeck.UI{
             var sw = System.Diagnostics.Stopwatch.StartNew();
             _settings.TaskbarGlassMode = mode;
             _settings.TaskbarEnabled = true;
+
+            // 在设置页选全局档位时，顺手清掉"当前场景"那条单独设置：
+            // 否则那条例外会一直盖着全局档位，怎么点都看不到变化（用户说的"生效后不会再变"就是这个）。
+            var state = TaskbarState.Current();
+            if (TaskbarState.OverrideOf(_settings, state) >= 0)
+            {
+                TaskbarState.SetOverride(_settings, state, -1);
+                Core.Diag.Write($"清掉场景「{TaskbarState.NameOf(state)}」的单独档位，让全局「{TaskbarGlass.NameOf(mode)}」生效");
+            }
+
             _settings.Save();
             if (!TestMode) TaskbarState.ApplyNow(_settings);
             Core.Diag.Write($"SetTaskbarGlass({mode}) 完成 {Core.Diag.Ms(sw)}ms 当前档位={_settings.TaskbarGlassMode}");

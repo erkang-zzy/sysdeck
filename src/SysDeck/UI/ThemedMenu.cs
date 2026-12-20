@@ -74,8 +74,18 @@ namespace SysDeck.UI
             catch { /* 反射拿不到就算了，不影响功能 */ }
         }
 
+        /// <summary>
+        /// 刷配色：以前每次拉开菜单都把几十个菜单项的 ForeColor/BackColor 重设一遍，
+        /// 每设一次 WinForms 就量一次字、失效一次布局——一级级点下来就是"轻微卡顿"。
+        /// 主题没换过就直接跳过。
+        /// </summary>
+        private static int _paintedVersion = -1;
+
         private static void ApplyColors(ContextMenuStrip menu)
         {
+            if (_paintedVersion == Theme.Version) return;
+            _paintedVersion = Theme.Version;
+
             var pal = Theme.P;
             menu.BackColor = pal.PlateTop;
             menu.ForeColor = pal.TextBody;
@@ -270,13 +280,7 @@ namespace SysDeck.UI
                 timer.Stop();
                 timer.Dispose();
                 if (ReferenceEquals(_sweepTimer, timer)) _sweepTimer = null;
-                HideDropdowns(chain, chain.Count);
-                if (root != null && root.Visible)
-                {
-                    try { root.Close(ToolStripDropDownCloseReason.ItemClicked); } catch { }
-                }
-                Core.Diag.Write($"菜单收起复查：链长={chain.Count} 残留=" +
-                    System.Linq.Enumerable.Count(chain, d => d.Visible));
+                Sweep(chain, root);
             };
             timer.Start();
         }

@@ -106,9 +106,62 @@ namespace SysDeck.Core
                 // 写不了就只在本次进程里生效，不影响主流程
             }
 
+            // 写完立刻敲一下 explorer 里的 DLL：它平时在等这个事件，醒来就读文件，
+            // 不再干等 250ms 轮询——这就是"点了菜单要缓一下才变"的来源。
+            Kick();
+
             if (mode == ModeOff) return;
-            EnsureInjected();
+            // 注入要 SendMessageTimeout(1500ms) 等任务栏线程应答，放 UI 线程上就是"点菜单卡一下"，
+            // 所以只在后台线程做；界面这边写完文件就可以返回了。
+            EnsureInjectedAsync();
             StartWatch();
+        }
+
+        private const string WakeName = "Local\\SysDeckTapWake";
+        private static EventWaitHandle? _wake;
+
+        private static void Kick()
+        {
+            try
+            {
+                _wake ??= new EventWaitHandle(false, EventResetMode.AutoReset, WakeName);
+                _wake.Set();
+            }
+            catch (Exception ex)
+            {
+                Diag.Write("敲醒 DLL 失败：" + ex.GetType().Name);
+            }
+        }
+
+        private static readonly object InjectGate = new object();
+        private static volatile bool _injectWanted;
+        private static Thread? _injector;
+
+        /// <summary>只保证"有人会去注入"，不等它做完（注入要等任务栏线程应答，放 UI 线程上就是点菜单卡一下）。</summary>
+        private static void EnsureInjectedAsync()
+        {
+            _injectWanted = true;
+            lock (InjectGate)
+            {
+                if (_injector != null) return;
+                _injector = new Thread(() =>
+                {
+                    while (true)
+                    {
+                        _injectWanted = false;
+                        try { EnsureInjected(); }
+                        catch (Exception ex) { Diag.Write("注入失败：" + ex.GetType().Name + " " + ex.Message); }
+
+                        // 注入期间又有人点了档位就再来一轮；没人点就退场，下次 Apply 再起线程
+                        lock (InjectGate)
+                        {
+                            if (!_injectWanted) { _injector = null; return; }
+                        }
+                    }
+                })
+                { IsBackground = true, Name = "SysDeck.Inject" };
+                _injector.Start();
+            }
         }
 
         public static void Shutdown()

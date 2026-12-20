@@ -1040,19 +1040,40 @@ namespace SysDeck
             for (var i = 0; i < 25; i++) { Application.DoEvents(); Thread.Sleep(10); }
             log.AppendLine($"点完 {clickMs2}ms：TaskbarGlassMode {mode0} → {main.Settings.TaskbarGlassMode}，面板还开着={panel.Visible}");
 
-            // 端到端：切换后面板选中的档位对不对，任务栏像素有没有真变
+            // 端到端：切换后面板选中的档位对不对，任务栏像素有没有真变、变之前等了多久
             for (var i = 0; i < 4; i++)
             {
                 var r = (RectangleF)segRect.Invoke(null, new object[] { i })!;
                 var p = new Point(
                     panel.Bounds.Left + (int)((r.X + r.Width / 2f) * s),
                     panel.Bounds.Top + (int)((r.Y + r.Height / 2f) * s));
+                var px0 = SampleTaskbarPixel();
                 MouseClickAt(p.X, p.Y, 50);
+                var t0 = Stopwatch.StartNew();
+                var waited = -1L;
+                while (t0.ElapsedMilliseconds < 1500)
+                {
+                    Application.DoEvents();
+                    var now = SampleTaskbarPixel();
+                    if (now != px0) { waited = t0.ElapsedMilliseconds; break; }
+                    Thread.Sleep(10);
+                }
                 for (var i2 = 0; i2 < 20; i2++) { Application.DoEvents(); Thread.Sleep(10); }
-                Thread.Sleep(400);
-                Application.DoEvents();
-                log.AppendLine($"点「{Core.TaskbarGlass.NameOf(i)}」→ 设置={main.Settings.TaskbarGlassMode} 任务栏像素={SampleTaskbarPixel()}");
+                Thread.Sleep(300);
+                log.AppendLine($"点「{Core.TaskbarGlass.NameOf(i)}」→ 设置={main.Settings.TaskbarGlassMode} 像素={SampleTaskbarPixel()} 响应={waited}ms");
             }
+
+            // 「生效后不再变」的回归：给当前场景设一条单独档位，再点全局档位，看它有没有把这条盖住的设置清掉
+            var curState = Core.TaskbarState.Current();
+            main.SetTaskbarStateMode(curState, Core.TaskbarGlass.ModeBlur);
+            log.AppendLine($"先把「{Core.TaskbarState.NameOf(curState)}」设成模糊：Override={Core.TaskbarState.OverrideOf(main.Settings, curState)}");
+            var rA = (RectangleF)segRect.Invoke(null, new object[] { 3 })!;
+            MouseClickAt(panel.Bounds.Left + (int)((rA.X + rA.Width / 2f) * s),
+                         panel.Bounds.Top + (int)((rA.Y + rA.Height / 2f) * s), 50);
+            for (var i2 = 0; i2 < 20; i2++) { Application.DoEvents(); Thread.Sleep(10); }
+            Thread.Sleep(250);
+            log.AppendLine($"再点全局「亚克力」：模式={main.Settings.TaskbarGlassMode} " +
+                           $"该场景 Override={Core.TaskbarState.OverrideOf(main.Settings, curState)} 像素={SampleTaskbarPixel()}");
 
             File.WriteAllText(Path.Combine(dir, "tbtest.log"), log.ToString());
         }

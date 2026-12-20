@@ -623,9 +623,13 @@ static DWORD WINAPI ModeWatch(LPVOID)
 {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     Log(L"档位监视线程启动");
+    // 界面写完档位文件会敲这个事件：一敲就醒，不必干等轮询。
+    // 拿不到事件（旧界面 / 权限不对）就退化成 400ms 兜底轮询，行为不变。
+    HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, L"Local\\SysDeckTapWake");
     for (;;)
     {
-        Sleep(250);
+        WaitForSingleObject(wake, 400);
+        Sleep(12);   // 等写文件那边落盘
         // 文件里读到的档位和内存里不同，ReadModeFromDisk 会把 g_modeDirty 置 1
         wchar_t before[24] = {};
         lstrcpynW(before, g_mode, 24);

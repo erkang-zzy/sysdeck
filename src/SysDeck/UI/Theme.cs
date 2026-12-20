@@ -60,6 +60,9 @@ namespace SysDeck.UI
         /// <summary>主题变了：各个窗口听过就重画。</summary>
         public static event Action? Changed;
 
+        /// <summary>每次换主题 +1：菜单这类"重刷配色很贵"的地方靠它判断要不要重刷。</summary>
+        public static int Version { get; private set; }
+
         public static string NameOf(ThemeKind kind) => kind switch
         {
             ThemeKind.Night => "暗夜",
@@ -78,6 +81,7 @@ namespace SysDeck.UI
         {
             Kind = kind;
             P = Of(kind);
+            Version++;
             Changed?.Invoke();
         }
 
