@@ -5,8 +5,11 @@
 ![platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D6?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET%20Framework-4.8-512BD4?style=flat-square)
 ![license](https://img.shields.io/badge/license-All%20Rights%20Reserved-red?style=flat-square)
+![release](https://img.shields.io/github/v/release/erkang-zzy/sysdeck?style=flat-square)
 
 读硬件要开 HWiNFO，改任务栏要装 TranslucentTB，清内存还得再来一个。SysDeck 把这三件事塞进同一个常驻进程：一条 32px 的小横条贴在桌面顶部，点开是完整面板，进游戏自动切精简版，任务栏透明在主窗里直接切档。
+
+**下载**：[Releases](https://github.com/erkang-zzy/sysdeck/releases/latest) 取最新压缩包，解压即用，无需安装。
 
 个人自用项目，无签名证书，首次运行 SmartScreen 会拦一下。
 
