@@ -1,58 +1,74 @@
-﻿# SysDeck
+# SysDeck
 
-Windows 桌面小管家：硬件读数常驻显示 + 内存/缓存优化。
-内核直接以 SysPilot 0.2.6 为底（主窗 / 岛面板 / 桌面小长条 / 内存与缓存页 / 三套主题 / 自更新框架），
-再往上加了游戏内 OSD 样式（全屏游戏时小长条自动变成竖排卡片）。
+> Windows 桌面小管家：硬件读数钉在桌面上，内存和缓存顺手收拾干净。
 
-当前版本 **0.1.3**（任务栏透明加 Win11 硬闸：非 Win11 不注入、菜单与面板整条灰掉；新增 `--fakeoldos` 模拟验收）。
+![platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D6?style=flat-square)
+![.NET](https://img.shields.io/badge/.NET%20Framework-4.8-512BD4?style=flat-square)
+![license](https://img.shields.io/badge/license-MIT-green?style=flat-square)
+
+读硬件要开 HWiNFO，改任务栏要装 TranslucentTB，清内存还得再来一个。SysDeck 把这三件事塞进同一个常驻进程：一条 32px 的小横条贴在桌面顶部，点开是完整面板，进游戏自动切精简版，任务栏透明在主窗里直接切档。
+
+个人自用项目，无签名证书，首次运行 SmartScreen 会拦一下。
+
+## 界面
+
+<p align="center">
+  <img src="docs/screenshots/mini-bar.png" width="620" alt="常驻小长条">
+  <br><sub>常驻小长条，贴桌面顶部，可收起成悬浮球</sub>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/island-panel.png" width="330" alt="岛面板">
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/screenshots/tray-menu.png" width="330" alt="右键菜单">
+  <br><sub>左：岛面板，点小长条展开　右：右键菜单，任务栏分档与按场景切换</sub>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/settings.png" width="330" alt="设置页">
+  <br><sub>设置页：显示项、自动清理、三套主题、任务栏档位</sub>
+</p>
+
+## 功能
+
+| 模块 | 说明 |
+| --- | --- |
+| 硬件读数 | CPU 占用/温度、GPU 占用/温度/显存、内存、磁盘、网速、延迟、帧率 |
+| 常驻显示 | 32px 横条，显示项自选，可收起成悬浮球 |
+| 游戏态 | 检测到全屏游戏时自动切成顶部居中的 5 项精简条（CPU / GPU / 显存 / 内存 / FPS） |
+| 内存优化 | 三段 Purge 加全机工作集修剪，带保护名单、全屏暂停、冷却与安全阀 |
+| 缓存清理 | 按白名单清浏览器与系统缓存，支持定时、按内存占用自动触发 |
+| 任务栏透明 | 关 / 全透明 / 模糊 / 亚克力，可按桌面、有窗口、最大化等场景分别设定 |
+| 主题 | 毛玻璃 / 暗夜 / 暖砂 |
+
+收成小长条时工作集约 10 MB；面板连续开合 20 次，句柄与线程持平，没有逐次泄漏。
+
+## 系统要求
+
+- Windows 10 / 11 x64。任务栏透明仅 Win11 可用，其它系统自动禁用
+- .NET Framework 4.8（Win10 1809 起系统自带）
+- 任务栏透明需要注入 explorer，不想用可以不注入，其余功能不受影响
 
 ## 构建
 
-```
+```powershell
 dotnet build src\SysDeck\SysDeck.csproj -c Release
+
+# 任务栏注入 DLL，需要 VS2022 BuildTools
+powershell -File src\SysDeckTap\build.ps1
 ```
 
-产物：`src\SysDeck\bin\Release\net48\SysDeck.exe`（单文件，约 3.7 MB，Costura 内嵌依赖）。
+产物在 `src\SysDeck\bin\Release\net48\SysDeck.exe`（单文件，约 3.7 MB）。编译前先 `Stop-Process -Name SysDeck -Force`，否则 exe 被占用会覆盖失败。
 
-运行前先 `Stop-Process -Name SysDeck -Force`，否则 exe 被占用、编译覆盖会失败。
-
-## 自检快照（改界面必跑）
-
-```
-SysDeck.exe --snapshot "$env:TEMP\sysdeck-snap"
-```
-
-需要临时目录前缀（程序只认 `%TEMP%` 下的路径），一次性导出主窗、岛面板、小长条、内存页、缓存页、详情页、确认框等 20+ 张界面图与几何断言文本，跑完自动还原配置。
-其它自检开关：`--selftest`（全量断言）、`--leaktest`、`--poptest`、`--balltest <dir>`、`--starttest <dir>`、`--hovertest <dir>`、`--fpsprobe <秒>`、`--hwsplit`。
-
-## 配置
-
-`%APPDATA%\SysDeck\settings.json`（SysPilot 同一套，键名未改）。主题：0 毛玻璃 / 1 暗夜 / 2 暖砂（默认 2）。
-
-M1–M7 那版用的是 `settings.ini`，现在已经不读它了。
-
-## 目录
-
-```
-src/SysDeck/Core/   FastStats、HardwareMonitor(LHM)、CacheCleaner、MemoryOptimizer、
-                    NetworkMonitor、DiskInfo、FpsMonitor/EtwFps、LatencyMonitor、
-                    AppSettings、AutoStart、Updater、CaptureGuard
-src/SysDeck/UI/     MainForm（主窗）、IslandPanel（岛面板）、MiniBar（桌面小长条）、
-                    BallForm、DetailForm、MemoryForm、CacheForm、Glass/GlassDialog、
-                    Theme（三套）、Glyph、ThemedMenu、NoticeForm、ConfirmForm
-docs/               研究报告、决策记录、M0 验证、M1–M7 自写版记录、M8 换芯记录
-tools/              M0 探针、内存测量/曲线脚本、界面快照（tools/M0/out/m22）
-```
+配置在 `%APPDATA%\SysDeck\settings.json`。改过界面后跑一次 `SysDeck.exe --selftest`，或用 `SysDeck.exe --snapshot %TEMP%\snap` 导出一组界面图与几何数据核对。
 
 ## 已知限制
 
-- 风扇转速：本机联想 LNVNB161216 没有 SuperIO、EC 也不暴露，界面固定 `--`；换开放 SuperIO 的机器才有数。
-- 独占全屏下任何窗口都盖不上（系统合成器限制），游戏内读数的方案见功能融合阶段。
-- 自更新源还没配：`Updater.BaseUrl` 为空，检查更新只会提示"未配置更新源"，不会联网。
-- 任务栏透明（TranslucentTB 那类）不做：Win11 任务栏是 XAML 岛，实测对它打亚克力无效，不注入 explorer 无从下手。
+- 风扇转速：本机联想 LNVNB161216 没有 SuperIO、EC 也不暴露，界面固定显示 `--`，换开放 SuperIO 的机器才有数
+- 独占全屏下任何窗口都盖不住（系统合成器限制），无边框与窗口化全屏正常
+- 任务栏透明是注入 explorer 的 XAML 改任务栏底色，行为接近外挂，会被部分安全软件提示；设置里可彻底关闭
+- 自更新源尚未配置，检查更新只会提示"未配置更新源"，不会联网
 
-## 开发约定
+## 许可
 
-- 版本号三段式，patch 逢十进一；未经明确指令不改版本号、不打包、不发版。
-- 发版前先跑自检并做代码自查。
-- 只借鉴公开接口与实现思路，不复制 GPL 代码。
+[MIT](LICENSE)
