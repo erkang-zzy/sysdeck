@@ -98,14 +98,41 @@ namespace SysDeck.UI
             menu.Opening += (_, _) => Relax(menu);
         }
 
+        private const string Mutual = "keepopen";
+
         private static void Relax(ToolStrip item)
         {
             foreach (ToolStripItem child in item.Items)
             {
                 if (child is not ToolStripMenuItem owner) continue;
                 owner.DropDown.AutoClose = false;
+                // AutoClose=false 之后就没人管"兄弟菜单互斥"了，得自己来：
+                // 展开一个就把同级的其它子菜单（连同它们的下级）收掉
+                if (!ReferenceEquals(owner.DropDown.Tag, Mutual))
+                {
+                    owner.DropDown.Tag = Mutual;
+                    owner.DropDownOpening += (_, _) => CloseSiblings(owner);
+                }
                 Relax(owner.DropDown);
             }
+        }
+
+        private static void CloseSiblings(ToolStripMenuItem item)
+        {
+            if (item.Owner is not ToolStrip strip) return;
+            foreach (ToolStripItem sibling in strip.Items)
+            {
+                if (ReferenceEquals(sibling, item)) continue;
+                if (sibling is ToolStripMenuItem other && other.DropDown.Visible) CloseDeep(other);
+            }
+        }
+
+        /// <summary>先收下面的，再收自己：不然父母先没了，子菜单会短暂浮空。</summary>
+        private static void CloseDeep(ToolStripMenuItem item)
+        {
+            foreach (ToolStripItem child in item.DropDownItems)
+                if (child is ToolStripMenuItem nested && nested.DropDown.Visible) CloseDeep(nested);
+            item.DropDown.Close();
         }
 
         private static void CloseRoot(ToolStripItem item)

@@ -863,10 +863,25 @@ namespace SysDeck
             MenuPump(30);
             Shoot(dir, "menu-state.png", Union(tb.DropDown.Bounds, first!.DropDown.Bounds));
 
+            // 兄弟菜单互斥：展开"有窗口时"，"在桌面时"必须自己收掉
+            var second = tb.DropDownItems.OfType<ToolStripMenuItem>()
+                .First(it => it.Text.Contains("有窗口时") && !it.Text.Contains("当前"));
+            second.ShowDropDown();
+            MenuPump(20);
+            var mutual = "在桌面时还开着=" + first.DropDown.Visible + " 有窗口时开着=" + second.DropDown.Visible;
+            first.ShowDropDown();
+            MenuPump(20);
+            mutual += "｜再开桌面时 有窗口时=" + second.DropDown.Visible + " 桌面时=" + first.DropDown.Visible;
+            second.ShowDropDown();
+            MenuPump(20);
+            mutual += "｜再开有窗口时 桌面时=" + first.DropDown.Visible;
+            Shoot(dir, "menu-mutual.png", Union(tb.DropDown.Bounds, second.DropDown.Bounds));
+
             File.WriteAllText(Path.Combine(dir, "menu.log"),
                 "一级：" + string.Join(" / ", menu.Items.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n" +
                 "任务栏项：" + string.Join(" / ", tb.DropDownItems.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n" +
-                "在桌面时：" + string.Join(" / ", first.DropDownItems.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n");
+                "在桌面时：" + string.Join(" / ", first.DropDownItems.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n" +
+                "互斥检查：" + mutual + "\r\n");
 
             // 点一遍菜单，确认真的落到设置里（自检模式下不动真任务栏）
             first.DropDownItems.OfType<ToolStripMenuItem>().First(i => i.Text.Contains("全透明")).PerformClick();
