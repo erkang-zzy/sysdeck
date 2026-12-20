@@ -4,7 +4,7 @@
 
 ![platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D6?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET%20Framework-4.8-512BD4?style=flat-square)
-![license](https://img.shields.io/badge/license-MIT-green?style=flat-square)
+![license](https://img.shields.io/badge/license-All%20Rights%20Reserved-red?style=flat-square)
 
 读硬件要开 HWiNFO，改任务栏要装 TranslucentTB，清内存还得再来一个。SysDeck 把这三件事塞进同一个常驻进程：一条 32px 的小横条贴在桌面顶部，点开是完整面板，进游戏自动切精简版，任务栏透明在主窗里直接切档。
 
@@ -71,4 +71,6 @@ powershell -File src\SysDeckTap\build.ps1
 
 ## 许可
 
-[MIT](LICENSE)
+Copyright © 2026 ZhuanZ. 保留所有权利。
+
+代码公开仅供阅读与学习，未授予任何使用、复制、修改、再分发或商用的许可；需要引用请自行实现。
