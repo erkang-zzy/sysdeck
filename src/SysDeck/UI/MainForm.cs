@@ -599,6 +599,19 @@ namespace SysDeck.UI{
             root.DropDownItems.Add(nowItem);
             root.DropDownItems.Add(new ToolStripSeparator());
 
+            // 全局四档：和设置页「任务栏」那一排是同一组设置，这里只是多一个入口（关 / 全透明 / 模糊 / 亚克力）
+            var statusMenu = new ToolStripMenuItem("任务栏状态") { Padding = new Padding(2, 4, 2, 4) };
+            var statusItems = new ToolStripMenuItem[4];
+            for (var i = 0; i < 4; i++)
+            {
+                var mode = i;
+                var item = ThemedMenu.Item(TaskbarGlass.NameOf(i), () => SetTaskbarGlass(mode));
+                statusItems[i] = item;
+                statusMenu.DropDownItems.Add(item);
+            }
+            root.DropDownItems.Add(statusMenu);
+            root.DropDownItems.Add(new ToolStripSeparator());
+
             var stateChildren = new System.Collections.Generic.List<(ToolStripMenuItem parent, TbState state, ToolStripMenuItem[] items)>();
             foreach (var state in TaskbarState.All)
             {
@@ -626,6 +639,15 @@ namespace SysDeck.UI{
             root.DropDownOpening += (_, _) =>
             {
                 var opts = new[] { -1, TaskbarGlass.ModeOff, TaskbarGlass.ModeClear, TaskbarGlass.ModeBlur, TaskbarGlass.ModeAcrylic };
+
+                // 「任务栏状态」里的四个勾：显示的是全局档位（总开关关掉时就是关）
+                var glob = _settings.TaskbarEnabled ? _settings.TaskbarGlassMode : TaskbarGlass.ModeOff;
+                for (var i = 0; i < 4; i++)
+                {
+                    var text = Dot(glob == i) + TaskbarGlass.NameOf(i);
+                    if (statusItems[i].Text != text) statusItems[i].Text = text;
+                }
+
                 foreach (var (parent, state, items) in stateChildren)
                 {
                     var set = TaskbarState.OverrideOf(_settings, state);

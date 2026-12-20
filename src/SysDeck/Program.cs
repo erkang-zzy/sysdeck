@@ -1236,9 +1236,23 @@ namespace SysDeck
             mutual += "｜再开有窗口时 桌面时=" + first.DropDown.Visible;
             Shoot(dir, "menu-mutual.png", Union(tb.DropDown.Bounds, second.DropDown.Bounds));
 
+            // 「任务栏状态」（全局四档）也得能开、也得有勾
+            var status = tb.DropDownItems.OfType<ToolStripMenuItem>().FirstOrDefault(it => it.Text == "任务栏状态");
+            var statusText = "（没有这一项）";
+            if (status != null)
+            {
+                status.ShowDropDown();
+                MenuPump(24);
+                statusText = string.Join(" / ", status.DropDownItems.OfType<ToolStripMenuItem>().Select(i => i.Text));
+                Shoot(dir, "menu-status.png", Union(tb.DropDown.Bounds, status.DropDown.Bounds));
+                status.DropDown.Close();
+                MenuPump(10);
+            }
+
             File.WriteAllText(Path.Combine(dir, "menu.log"),
                 "一级：" + string.Join(" / ", menu.Items.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n" +
                 "任务栏项：" + string.Join(" / ", tb.DropDownItems.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n" +
+                "任务栏状态：" + statusText + "\r\n" +
                 "在桌面时：" + string.Join(" / ", first.DropDownItems.OfType<ToolStripMenuItem>().Select(i => i.Text)) + "\r\n" +
                 "互斥检查：" + mutual + "\r\n");
 
