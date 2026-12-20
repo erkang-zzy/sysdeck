@@ -17,7 +17,7 @@
 
 <p align="center">
   <img src="docs/screenshots/mini-bar.png" width="620" alt="常驻小长条">
-  <br><sub>常驻小长条，贴桌面顶部，可收起成悬浮球</sub>
+  <br><sub>常驻小长条，贴桌面顶部。点最左侧的火箭一键深度加速，右侧图钉切换置顶，整体可收起成悬浮球</sub>
 </p>
 
 <p align="center">
