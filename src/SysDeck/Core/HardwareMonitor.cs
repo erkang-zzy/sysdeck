@@ -49,6 +49,10 @@ namespace SysDeck.Core
         public float RamTotalGb { get; private set; }
         public float RamLoadPct { get; private set; }
 
+        /// <summary>风扇转速（RPM）。0 表示这台机器读不到（联想无 SuperIO 就是这样）。</summary>
+        public float FanRpm { get; private set; }
+        public string FanName { get; private set; } = string.Empty;
+
         public HardwareMonitor()
         {
             _computer = new Computer
@@ -56,9 +60,9 @@ namespace SysDeck.Core
                 IsCpuEnabled = true,
                 IsGpuEnabled = true,
                 IsMemoryEnabled = true,
-                IsMotherboardEnabled = false,
+                IsMotherboardEnabled = true,
                 IsStorageEnabled = false,
-                IsControllerEnabled = false
+                IsControllerEnabled = true
             };
 
             // 开驱动、枚举硬件这一趟也会碰 NVML（NVIDIA 设备就是这样被认出来的），
@@ -138,6 +142,7 @@ namespace SysDeck.Core
                     }
 
                     ReadCpuAndRam();
+                    ReadFans();
                     _cpuFailures = 0;
                     CpuStale = false;
                 }
@@ -183,6 +188,44 @@ namespace SysDeck.Core
             RamUsedGb = Read(_ram, SensorType.Data, "Memory Used");
             RamTotalGb = RamUsedGb + Read(_ram, SensorType.Data, "Memory Available");
             RamLoadPct = Read(_ram, SensorType.Load, "Memory");
+        }
+
+        /// <summary>
+        /// 风扇转速：主板 SuperIO / 控制器下的 Fan 传感器，取第一个有值的。
+        /// 笔记本（联想 LNVNB161216）没有可读的 EC，这里自然是 0，界面显示 --。
+        /// </summary>
+        private void ReadFans()
+        {
+            var best = 0f;
+            var name = string.Empty;
+
+            void Scan(IHardware hw)
+            {
+                foreach (var sensor in hw.Sensors)
+                {
+                    if (sensor.SensorType != SensorType.Fan) continue;
+                    var value = sensor.Value ?? 0f;
+                    if (value > best)
+                    {
+                        best = value;
+                        name = sensor.Name;
+                    }
+                }
+            }
+
+            try
+            {
+                foreach (var hw in _computer.Hardware)
+                {
+                    Scan(hw);
+                    foreach (var sub in hw.SubHardware) Scan(sub);
+                }
+            }
+            catch (AccessViolationException) { }
+            catch (Exception) { }
+
+            FanRpm = best;
+            FanName = name;
         }
 
         private void ReadGpu()

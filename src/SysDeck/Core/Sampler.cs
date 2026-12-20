@@ -19,6 +19,9 @@ namespace SysDeck.Core
         public double NetUp;
         public double NetDown;
 
+        /// <summary>风扇转速，0 = 读不到。</summary>
+        public double FanRpm;
+
         public bool SensorsReady;
     }
 
@@ -64,6 +67,7 @@ namespace SysDeck.Core
                     RamTotalGb = _metrics.RamTotalGb,
                     NetUp = _metrics.NetUp,
                     NetDown = _metrics.NetDown,
+                    FanRpm = _metrics.FanRpm,
                     SensorsReady = _metrics.SensorsReady
                 };
             }
@@ -93,6 +97,7 @@ namespace SysDeck.Core
                         _metrics.RamTotalGb = ram.TotalGb;
                         _metrics.NetUp = _net.UpBytesPerSec;
                         _metrics.NetDown = _net.DownBytesPerSec;
+                        _metrics.FanRpm = _hardware?.FanRpm ?? 0;
                         _metrics.SensorsReady = _hardware != null && _hardware.IsReady;
                     }
                 }

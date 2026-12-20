@@ -12,7 +12,7 @@ namespace SysDeck.UI
     /// 任务栏常驻条（M0 验证过的 A 方案：独立置顶窗，不嵌任务栏）。
     /// 每秒重算落点：优先任务列表右侧到 360 球之间的空隙，放不下退到左侧空白区。
     /// </summary>
-    internal sealed class TaskbarStrip : Form
+    internal sealed class TaskbarStrip : GlassForm
     {
         private readonly Sampler _sampler;
         private readonly AppSettings _settings;
@@ -50,20 +50,12 @@ namespace SysDeck.UI
             _settings = settings;
 
             Text = "SysDeck";
-            FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
-            StartPosition = FormStartPosition.Manual;
             TopMost = true;
-            BackColor = Theme.CanvasWarm;
-            DoubleBuffered = true;
-            Opacity = 1;
             Size = new Size(settings.StripWidth, 44);
 
             _tight.FormatFlags |= StringFormatFlags.NoWrap;
             _tight.FormatFlags |= StringFormatFlags.NoClip;
-
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
 
             _tick = new Timer { Interval = 1000 };
             _tick.Tick += (s, e) => OnTick();
@@ -83,16 +75,21 @@ namespace SysDeck.UI
             get
             {
                 var cp = base.CreateParams;
-                cp.ExStyle |= 0x80;   // WS_EX_TOOLWINDOW：不进 Alt+Tab
+                cp.ExStyle |= 0x08000000;   // WS_EX_NOACTIVATE：点条不抢前台
                 return cp;
             }
         }
+
+        protected override int Radius => 10;
+
+        // 条子压在浅色任务栏上，太透就发白，暖砂色看不出来，所以比弹层实一点。
+        protected override int PlateAlpha => 246;
 
         private void OnTick()
         {
             _ticks++;
             Reposition();
-            Invalidate();
+            Render();
 
             UpdateOsd();
 
@@ -127,14 +124,16 @@ namespace SysDeck.UI
             }
 
             var m = _sampler.Snapshot();
+            var fan = m.FanRpm > 0 ? "FAN " + m.FanRpm.ToString("0") + "RPM" : "FAN --";
             var text = string.Format(
-                "CPU {0}% {1}C   GPU {2}% {3}C   RAM {4}% {5}G   UP {6}  DN {7}",
+                "CPU {0}% {1}C   GPU {2}% {3}C   RAM {4}% {5}G   {6}   UP {7}  DN {8}",
                 m.CpuPercent.ToString("0"),
                 m.CpuTemp.ToString("0"),
                 m.GpuLoad.ToString("0"),
                 m.GpuTemp.ToString("0"),
                 m.RamPercent.ToString("0"),
                 m.RamUsedGb.ToString("0.0"),
+                fan,
                 Theme.Speed(m.NetUp),
                 Theme.Speed(m.NetDown));
 
@@ -200,24 +199,12 @@ namespace SysDeck.UI
             var bounds = new Rectangle(x, y, width, height);
 
             if (Bounds != bounds) Bounds = bounds;
-            if (_lastSize != bounds.Size)
-            {
-                Region?.Dispose();
-                Region = new Region(Theme.Round(new Rectangle(0, 0, width, height), 10));
-                _lastSize = bounds.Size;
-            }
+            _lastSize = bounds.Size;
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void PaintContent(Graphics g, Size size)
         {
-            var g = e.Graphics;
-            Theme.Prepare(g);
-
             var m = _sampler.Snapshot();
-            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-
-            Theme.FillRound(g, rect, 10, _hover ? Theme.SurfaceHover : Theme.CanvasWarm);
-            Theme.DrawRound(g, rect, 10, _hover ? Color.FromArgb(226, 199, 170) : Theme.Line, 1f);
 
             var markSize = 20f;
             Theme.DrawMark(g, new RectangleF(13f, (Height - markSize) / 2f, markSize, markSize),
@@ -273,14 +260,14 @@ namespace SysDeck.UI
         protected override void OnMouseEnter(EventArgs e)
         {
             _hover = true;
-            Invalidate();
+            Render();
             base.OnMouseEnter(e);
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             _hover = false;
-            Invalidate();
+            Render();
             base.OnMouseLeave(e);
         }
 
@@ -344,7 +331,7 @@ namespace SysDeck.UI
         {
             _toast = text;
             _toastUntil = DateTime.Now.AddSeconds(seconds);
-            Invalidate();
+            Render();
         }
 
         public void ToggleVisible()
@@ -373,3 +360,4 @@ namespace SysDeck.UI
         }
     }
 }
+

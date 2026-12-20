@@ -6,8 +6,8 @@ using SysDeck.Core;
 
 namespace SysDeck.UI
 {
-    /// <summary>点任务栏条弹出的面板：内存读数 + 一键清理 + 隐藏/退出。视觉与任务栏条同源。</summary>
-    internal sealed class BubbleForm : Form
+    /// <summary>点任务栏条弹出的面板：内存读数 + 风扇 + 一键清理。玻璃底板由 GlassForm 画。</summary>
+    internal sealed class BubbleForm : GlassForm
     {
         private readonly Sampler _sampler;
         private readonly Cleaner _cleaner;
@@ -15,9 +15,9 @@ namespace SysDeck.UI
         private readonly TaskbarStrip _owner;
         private readonly MemoryStats _stats;
 
-        private readonly Rectangle _primary = new Rectangle(20, 158, 280, 38);
-        private readonly Rectangle _hide = new Rectangle(20, 208, 136, 30);
-        private readonly Rectangle _quit = new Rectangle(164, 208, 136, 30);
+        private readonly Rectangle _primary = new Rectangle(20, 176, 280, 38);
+        private readonly Rectangle _hide = new Rectangle(20, 226, 136, 30);
+        private readonly Rectangle _quit = new Rectangle(164, 226, 136, 30);
 
         private string _status = "";
         private bool _busy;
@@ -31,20 +31,9 @@ namespace SysDeck.UI
             _stats = stats;
             _owner = owner;
 
-            FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
             Text = "SysDeckBubble";
-            StartPosition = FormStartPosition.Manual;
             TopMost = true;
-            BackColor = Theme.CanvasWarm;
-            DoubleBuffered = true;
-            Opacity = 1;
-            Size = new Size(320, 260);
-
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-
-            UpdateRegion();
+            Size = new Size(320, 278);
 
             // 点面板外面才收起：不用 Deactivate，避免清理时焦点变化把面板弹掉。
             _watch.Tick += (s, e) =>
@@ -58,27 +47,14 @@ namespace SysDeck.UI
             owner.CleanCompleted += OnCleanCompleted;
         }
 
+        protected override int Radius => 16;
+        protected override int PlateAlpha => 226;
+
         private void OnCleanCompleted(long freed)
         {
             _busy = false;
             _status = freed > 0 ? "已释放 " + Theme.Bytes(freed) : "已经很干净了";
             RefreshMemory();
-        }
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                var cp = base.CreateParams;
-                cp.ExStyle |= 0x80;
-                return cp;
-            }
-        }
-
-        private void UpdateRegion()
-        {
-            Region?.Dispose();
-            Region = new Region(Theme.Round(new Rectangle(0, 0, Width, Height), 16));
         }
 
         public void ShowNear(TaskbarStrip strip)
@@ -100,19 +76,11 @@ namespace SysDeck.UI
         public void RefreshMemory()
         {
             try { _stats.Refresh(); } catch { }
-            Invalidate();
+            Render();
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void PaintContent(Graphics g, Size size)
         {
-            var g = e.Graphics;
-            Theme.Prepare(g);
-
-            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (var brush = new LinearGradientBrush(rect, Theme.Canvas, Theme.CanvasWarm, 90f))
-                g.FillRectangle(brush, rect);
-            Theme.DrawRound(g, rect, 16, Theme.Line, 1f);
-
             var m = _sampler.Snapshot();
 
             Theme.DrawMark(g, new RectangleF(20f, 17f, 20f, 20f), Theme.Blue, Theme.Teal);
@@ -121,22 +89,20 @@ namespace SysDeck.UI
             var subWidth = g.MeasureString(sub, Theme.Small).Width;
             Theme.Run(g, sub, Theme.Small, Theme.Faint, Width - 20f - subWidth, 16f);
 
-            // 主读数：大字 + 单位小字
             var used = m.RamUsedGb.ToString("0.0");
             var total = m.RamTotalGb.ToString("0.0");
-            var usedWidth = Theme.Run(g, used, Theme.Display, Theme.Ink, 20f, 52f);
-            Theme.Run(g, " / " + total + " GB", Theme.Small, Theme.Faint, usedWidth + 2f, 70f);
+            var usedWidth = Theme.Run(g, used, Theme.Display, Theme.Ink, 20f, 50f);
+            Theme.Run(g, " / " + total + " GB", Theme.Small, Theme.Faint, usedWidth + 2f, 68f);
 
             var pctText = m.RamPercent.ToString("0") + "%";
             var pillWidth = g.MeasureString(pctText, Theme.Value).Width + 20f;
-            var pill = new Rectangle((int)(Width - 20f - pillWidth), 58, (int)pillWidth, 22);
+            var pill = new Rectangle((int)(Width - 20f - pillWidth), 56, (int)pillWidth, 22);
             Theme.FillRound(g, pill, 11, m.RamPercent >= _settings.AutoCleanThreshold ? Color.FromArgb(255, 242, 233) : Theme.BlueSoft);
             var pctColor = m.RamPercent >= _settings.AutoCleanThreshold ? Theme.Amber : Theme.Blue;
             Theme.Run(g, pctText, Theme.Value, pctColor,
                 pill.X + (pill.Width - g.MeasureString(pctText, Theme.Value).Width) / 2f, pill.Y + 5f);
 
-            // 进度条
-            var track = new Rectangle(20, 102, Width - 40, 6);
+            var track = new Rectangle(20, 100, Width - 40, 6);
             Theme.FillRound(g, track, 3, Theme.Line);
             var pct = Math.Max(0, Math.Min(100, m.RamPercent));
             var fillWidth = (int)(track.Width * pct / 100d);
@@ -148,27 +114,34 @@ namespace SysDeck.UI
             }
 
             using (var pen = new Pen(Theme.Line, 1f))
-                g.DrawLine(pen, 20, 122, Width - 20, 122);
+                g.DrawLine(pen, 20, 120, Width - 20, 120);
 
-            // 可释放（左）与上次清理结果（右同一行）
-            Theme.Run(g, "可释放", Theme.Label, Theme.Faint, 20f, 134f);
+            Theme.Run(g, "可释放", Theme.Label, Theme.Faint, 20f, 132f);
             var releasable = Cleaner.ReleasableBytes(_stats);
-            Theme.Run(g, Theme.Bytes(releasable), Theme.Value, Theme.Teal, 64f, 132f);
+            Theme.Run(g, Theme.Bytes(releasable), Theme.Value, Theme.Teal, 64f, 130f);
 
             if (_status.Length > 0)
             {
                 var statusWidth = g.MeasureString(_status, Theme.Small).Width;
-                Theme.Run(g, _status, Theme.Small, Theme.Sub, Width - 20f - statusWidth, 134f);
+                Theme.Run(g, _status, Theme.Small, Theme.Sub, Width - 20f - statusWidth, 132f);
             }
 
-            // 主按钮
+            // 风扇：读不到就显示 --
+            Theme.Run(g, "风扇", Theme.Label, Theme.Faint, 20f, 154f);
+            var fan = m.FanRpm > 0 ? m.FanRpm.ToString("0") + " RPM" : "--";
+            Theme.Run(g, fan, Theme.Value, m.FanRpm > 0 ? Theme.Ink : Theme.Faint, 64f, 152f);
+
+            var net = "↑" + Theme.Speed(m.NetUp) + "   ↓" + Theme.Speed(m.NetDown);
+            var netWidth = g.MeasureString(net, Theme.Small).Width;
+            Theme.Run(g, net, Theme.Small, Theme.Sub, Width - 20f - netWidth, 154f);
+
             var primaryColor = _busy ? Theme.BlueSoft : Theme.Blue;
             Theme.FillRound(g, _primary, 10, primaryColor);
             var text = _busy ? "清理中…" : "一键清理";
-            var size = g.MeasureString(text, Theme.Button);
+            var sizeText = g.MeasureString(text, Theme.Button);
             Theme.Run(g, text, Theme.Button, _busy ? Theme.Blue : Theme.White,
-                _primary.X + (_primary.Width - size.Width) / 2f,
-                _primary.Y + (_primary.Height - size.Height) / 2f - 1);
+                _primary.X + (_primary.Width - sizeText.Width) / 2f,
+                _primary.Y + (_primary.Height - sizeText.Height) / 2f - 1);
 
             DrawGhost(g, _hide, "隐藏");
             DrawGhost(g, _quit, "退出");
@@ -176,7 +149,7 @@ namespace SysDeck.UI
 
         private void DrawGhost(Graphics g, Rectangle rect, string text)
         {
-            Theme.FillRound(g, rect, 8, Theme.Canvas);
+            Theme.FillRound(g, rect, 8, Color.FromArgb(200, 255, 255, 255));
             Theme.DrawRound(g, rect, 8, Theme.Line, 1f);
 
             var size = g.MeasureString(text, Theme.Label);
@@ -199,7 +172,7 @@ namespace SysDeck.UI
             {
                 _busy = true;
                 _status = "正在深度清理…";
-                Invalidate();
+                Render();
                 _owner.RunClean(false);
             }
             else if (_hide.Contains(e.Location))

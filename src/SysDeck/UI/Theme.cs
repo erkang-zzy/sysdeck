@@ -57,8 +57,19 @@ namespace SysDeck.UI
             return path;
         }
 
-        public static void FillRound(Graphics g, Rectangle rect, int radius, Color color)
+        public static GraphicsPath RoundF(RectangleF rect, float radius)
         {
+            var path = new GraphicsPath();
+            var d = Math.Max(1f, Math.Min(radius * 2f, Math.Min(rect.Width, rect.Height)));
+            path.AddArc(rect.Left, rect.Top, d, d, 180, 90);
+            path.AddArc(rect.Right - d, rect.Top, d, d, 270, 90);
+            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+            path.AddArc(rect.Left, rect.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        public static void FillRound(Graphics g, Rectangle rect, int radius, Color color)        {
             using var path = Round(rect, radius);
             using var brush = new SolidBrush(color);
             g.FillPath(brush, path);

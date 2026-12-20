@@ -5,8 +5,8 @@ using SysDeck.Core;
 
 namespace SysDeck.UI
 {
-    /// <summary>桌面悬浮小卡（TrafficMonitor 那类常驻显示）：可拖动、可置顶，位置记在配置里。</summary>
-    internal sealed class DesktopWidget : Form
+    /// <summary>桌面悬浮小卡：可拖动、可置顶，位置记在配置里；底板是同一套磨砂玻璃。</summary>
+    internal sealed class DesktopWidget : GlassForm
     {
         private readonly Sampler _sampler;
         private readonly AppSettings _settings;
@@ -14,7 +14,7 @@ namespace SysDeck.UI
         private bool _dragging;
         private Point _grab;
 
-        public event Action Closed;
+        public event Action WidgetHidden;
 
         public DesktopWidget(Sampler sampler, AppSettings settings)
         {
@@ -22,13 +22,8 @@ namespace SysDeck.UI
             _settings = settings;
 
             Text = "SysDeckWidget";
-            FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
-            StartPosition = FormStartPosition.Manual;
             TopMost = settings.WidgetTopMost;
-            BackColor = Theme.CanvasWarm;
-            DoubleBuffered = true;
-            Size = new Size(198, 122);
+            Size = new Size(198, 140);
 
             var screen = Screen.PrimaryScreen.WorkingArea;
             var x = settings.WidgetX >= 0 ? settings.WidgetX : screen.Right - Width - 24;
@@ -36,11 +31,6 @@ namespace SysDeck.UI
             Location = new Point(
                 Math.Max(screen.Left, Math.Min(screen.Right - Width, x)),
                 Math.Max(screen.Top, Math.Min(screen.Bottom - Height, y)));
-
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-
-            Region = new Region(Theme.Round(new Rectangle(0, 0, Width, Height), 14));
 
             var menu = new ContextMenuStrip
             {
@@ -60,7 +50,7 @@ namespace SysDeck.UI
             };
 
             var hide = new ToolStripMenuItem("隐藏悬浮窗");
-            hide.Click += (s, e) => { Hide(); Closed?.Invoke(); };
+            hide.Click += (s, e) => { Hide(); WidgetHidden?.Invoke(); };
 
             menu.Items.Add(top);
             menu.Items.Add(new ToolStripSeparator());
@@ -68,19 +58,12 @@ namespace SysDeck.UI
             ContextMenuStrip = menu;
 
             _tick = new Timer { Interval = 1000 };
-            _tick.Tick += (s, e) => Invalidate();
+            _tick.Tick += (s, e) => Render();
             Load += (s, e) => _tick.Start();
         }
 
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                var cp = base.CreateParams;
-                cp.ExStyle |= 0x80;
-                return cp;
-            }
-        }
+        protected override int Radius => 14;
+        protected override int PlateAlpha => 228;
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -115,16 +98,9 @@ namespace SysDeck.UI
             base.OnMouseUp(e);
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void PaintContent(Graphics g, Size size)
         {
-            var g = e.Graphics;
-            Theme.Prepare(g);
-
             var m = _sampler.Snapshot();
-            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-
-            Theme.FillRound(g, rect, 14, Theme.CanvasWarm);
-            Theme.DrawRound(g, rect, 14, Theme.Line, 1f);
 
             Theme.DrawMark(g, new RectangleF(13f, 11f, 14f, 14f), Theme.Blue, Theme.Teal);
             Theme.Run(g, "SysDeck", Theme.Small, Theme.Faint, 32f, 10f);
@@ -142,6 +118,10 @@ namespace SysDeck.UI
             Theme.Run(g, "NET", Theme.Label, Theme.Faint, 104f, 76f);
             Theme.Run(g, "↑" + Theme.Speed(m.NetUp), Theme.Small, Theme.Teal, 104f, 90f);
             Theme.Run(g, "↓" + Theme.Speed(m.NetDown), Theme.Small, Theme.Violet, 148f, 90f);
+
+            Theme.Run(g, "FAN", Theme.Label, Theme.Faint, 13f, 112f);
+            var fan = m.FanRpm > 0 ? m.FanRpm.ToString("0") + " RPM" : "--";
+            Theme.Run(g, fan, Theme.Value, m.FanRpm > 0 ? Theme.Ink : Theme.Faint, 44f, 110f);
         }
 
         private static void Cell(Graphics g, float x, float y, string label, string value, string extra)

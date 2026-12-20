@@ -81,7 +81,7 @@ namespace SysDeck.UI
                 if (_widget == null || _widget.IsDisposed)
                 {
                     _widget = new DesktopWidget(_sampler, _settings);
-                    _widget.Closed += () =>
+                    _widget.WidgetHidden += () =>
                     {
                         _settings.DesktopWidget = false;
                         _settings.Save();
