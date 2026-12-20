@@ -1,0 +1,22 @@
+# build
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.pdb
+*.cache
+
+# publish / local artifacts
+dist/
+publish/
+*.bak
+*.log
+
+# secrets
+keys/
+!keys/.gitkeep
+
+# os
+Thumbs.db
+desktop.ini
