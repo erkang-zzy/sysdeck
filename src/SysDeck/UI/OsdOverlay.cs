@@ -103,7 +103,7 @@ namespace SysDeck.UI
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
 
-        private const float LeftPad = 30f;
+        private const float LeftPad = 19f;
 
         private static float SegWidth(Graphics g, string label, string value, string suffix)
         {
@@ -127,7 +127,7 @@ namespace SysDeck.UI
 
             var row2 = g.MeasureString("内存 88.8/88.8G  ·  转速 8888  ·  ↑88.8M ↓88.8M", Theme.Small).Width;
 
-            var w = Math.Max(LeftPad + row1, 12f + row2) + 12f;
+            var w = Math.Max(LeftPad + row1, LeftPad + row2) + 12f;
             return (int)Math.Ceiling(Math.Max(280f, w));
         }
 
@@ -135,9 +135,10 @@ namespace SysDeck.UI
         {
             var m = _sampler.Snapshot();
 
-            // 左上角品牌标记，和托盘/悬浮条一致；右上一点绿表示采样在跑
-            Theme.DrawMark(g, new RectangleF(9f, Row1Y + 3f, 12f, 12f), Theme.Ink,
-                m.SensorsReady ? Theme.Teal : Theme.Faint);
+            // 左侧一根陶土橙细条当入口标记：OSD 尺寸小，品牌标太糊，一根竖条最干净
+            using (var path = Theme.RoundF(new RectangleF(9f, Row1Y + 1.5f, 3f, 15f), 1.5f))
+            using (var brush = new SolidBrush(Theme.Blue))
+                g.FillPath(brush, path);
 
             var y = Row1Y;
             var x = LeftPad;
@@ -154,7 +155,7 @@ namespace SysDeck.UI
 
             // 第二行：内存用量、风扇、网速
             var y2 = Row2Y;
-            var x2 = 12f;
+            var x2 = LeftPad;
 
             x2 = Theme.Run(g, "内存 " + m.RamUsedGb.ToString("0.0") + "/" + m.RamTotalGb.ToString("0.0") + "G",
                 Theme.Small, Theme.Sub, x2, y2);
