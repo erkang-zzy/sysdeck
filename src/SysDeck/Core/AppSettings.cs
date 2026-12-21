@@ -26,6 +26,24 @@ namespace SysDeck.Core
         /// <summary>界面主题：0 毛玻璃 / 1 暗夜琥珀 / 2 暖砂陶土。</summary>
         public int Theme { get; set; } = 2;   // SysDeck 默认暖砂
 
+        /// <summary>
+        /// 鼠标穿透（设置页里叫「鼠标穿透」）：0 全程关闭 / 1 全程开启 / 2 智能穿透。
+        /// 全程关闭＝条平时怎么点怎么有；全程开启＝条永远穿透、永不接管，纯粹当显示用（只能从托盘/设置页操作）；
+        /// 智能穿透＝置顶展开时整条穿透，光标在按钮上停 0.75 秒且几乎没动才临时接管成可点。
+        /// </summary>
+        public int PenetrateMode { get; set; }
+
+        /// <summary>档位名：设置页按钮和日志共用一份，改文案只改这里。</summary>
+        public static string PenetrateName(int mode) => mode switch
+        {
+            1 => "全程开启",
+            2 => "智能穿透",
+            _ => "全程关闭"
+        };
+
+        /// <summary>把任何来路不明的数压回 0/1/2，读配置和写配置都走这里。</summary>
+        public static int PenetrateClamp(int mode) => mode == 1 || mode == 2 ? mode : 0;
+
         public bool ShowCpu { get; set; } = true;
         public bool ShowGpu { get; set; } = true;
         public bool ShowRam { get; set; } = true;
@@ -116,6 +134,9 @@ namespace SysDeck.Core
                         case "TbOnTaskView": if (isInt) settings.TbOnTaskView = int.Parse(raw); break;
                         case "TbOnBattery": if (isInt) settings.TbOnBattery = int.Parse(raw); break;
                         case "ShowCpu": if (isBool) settings.ShowCpu = raw == "true"; break;
+                        // 老配置只有开/关两档：开过的直接迁移成"智能穿透"，不追究历史值
+                        case "PenetrateEnabled": if (isBool) settings.PenetrateMode = raw == "true" ? 2 : 0; break;
+                        case "PenetrateMode": if (isInt) settings.PenetrateMode = PenetrateClamp(int.Parse(raw)); break;
                         case "ShowGpu": if (isBool) settings.ShowGpu = raw == "true"; break;
                         case "ShowRam": if (isBool) settings.ShowRam = raw == "true"; break;
                         case "ShowVram": if (isBool) settings.ShowVram = raw == "true"; break;
@@ -187,6 +208,7 @@ namespace SysDeck.Core
                 json.Append("  \"TbOnBattery\": ").Append(TbOnBattery).Append(",\n");
                 json.Append("  \"Opacity\": ").Append(Opacity.ToString("0.####", CultureInfo.InvariantCulture)).Append(",\n");
                 json.Append("  \"ShowCpu\": ").Append(ShowCpu ? "true" : "false").Append(",\n");
+                json.Append("  \"PenetrateMode\": ").Append(PenetrateClamp(PenetrateMode)).Append(",\n");
                 json.Append("  \"ShowGpu\": ").Append(ShowGpu ? "true" : "false").Append(",\n");
                 json.Append("  \"ShowRam\": ").Append(ShowRam ? "true" : "false").Append(",\n");
             json.Append("  \"ShowVram\": ").Append(ShowVram ? "true" : "false").Append(",\n");

@@ -206,6 +206,12 @@ namespace SysDeck
                 Environment.Exit(RunIsolated("linetest", args[1], RunLineTest));
                 return;
             }
+            if (args.Length > 1 && args[0] == "--pttest")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("pttest", args[1], RunPassThroughTest));
+                return;
+            }
             if (args.Length > 0 && args[0] == "--fpsprobe")
             {
                 // 裸 int.Parse 遇到非数字会直接崩，而且崩在崩溃兜底装上之前，什么现场都留不下
@@ -2060,6 +2066,140 @@ namespace SysDeck
         }
 
         /// <summary>
+        /// 鼠标穿透自检：真的挪系统光标，读窗口的 WS_EX_TRANSPARENT 位看"这一刻能不能点"。
+        /// 这个位就是窗口收不收得到鼠标消息的唯一依据，比任何间接现象都硬。
+        /// </summary>
+        private static int RunPassThroughTest(string directory)
+        {
+            UI.MiniBar.PtForce = true;   // 不依赖 settings.json：自检要能独立跑
+            AppInit.Init();
+            Directory.CreateDirectory(directory);
+
+            var main = new MainForm(startInMini: true);
+            main.Show();
+            Pump(600);
+            if (!main.Settings.MiniPinned) main.ToggleMiniPin();   // 穿透只在"置顶 + 展开"时生效
+            main.CollapseToMini();
+            Pump(700);
+
+            var log = new TestLog();
+            var bar = main.FindMiniBar() as UI.MiniBar;
+            if (bar == null)
+            {
+                log.Check("长条起来了", false, "FindMiniBar 返回 null");
+                return Finish(log, directory, "pttest.log");
+            }
+
+            var start = Cursor.Position;
+            var away = new Point(20, 600);
+
+            // 注意：长条是按内容宽度居中的，数值一变（CPU 45% → 100%）宽度就变、整条跟着挪，
+            // 所以每一步都必须重新问按钮"你现在在哪儿"，不能把这轮开头算的坐标当准。
+            bool Fell() => (GetWindowLong(bar.Handle, -20) & 0x20) != 0;   // WS_EX_TRANSPARENT
+
+            bool Hover(Func<Point> where, int ms)
+            {
+                var p = where();
+                SetCursorPos(p.X, p.Y);
+                Pump(ms);
+                var after = where();
+                if (after.X != p.X || after.Y != p.Y) log.Info($"  （这轮按钮挪了：{p} → {after}）");
+                return after.X == p.X && after.Y == p.Y;
+            }
+
+            // 状态切换靠 30ms 轮询，固定 sleep 卡在边界上会偶发误判，统一用"最多等 X 秒"来判
+            bool WaitFor(bool transparent, int timeoutMs)
+            {
+                for (var waited = 0; waited < timeoutMs; waited += 50)
+                {
+                    if (Fell() == transparent) return true;
+                    Pump(50);
+                }
+                return Fell() == transparent;
+            }
+
+            // 条会随数值变宽、按钮跟着左右挪，驻留中目标被挪走会重新计时。
+            // 所以"能不能接管"按"手跟着按钮走"来判：目标挪了就重新贴上去，给三次机会。
+            bool Glue(Func<Point> where, int perTryMs)
+            {
+                for (var attempt = 0; attempt < 3; attempt++)
+                {
+                    var p = where();
+                    SetCursorPos(p.X, p.Y);
+                    if (WaitFor(false, perTryMs)) return true;
+                }
+                return !Fell();
+            }
+
+            log.Info($"长条 rect={bar.Bounds} 火箭={bar.RocketCenterScreen()} 图钉={bar.PinCenterScreen()} 箭头={bar.ArrowCenterScreen()}");
+
+            // 点亮/气泡是不是跟着"武装"走：穿透态必须不亮、不弹（亮了就是在骗人说能点）
+            var hoverRocket = typeof(UI.MiniBar).GetField("_hoverRocket",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            log.Check("反射取到 _hoverRocket", hoverRocket != null, "字段改名的话点亮断言测不到");
+
+            // 0. 光标不在条上：必须是穿透态，不然桌面下层就开始被吞点击
+            SetCursorPos(away.X, away.Y);
+            Pump(300);
+            log.Check("平时穿透", Fell());
+
+            // 1. 快速划过（停 300ms 就走）：不许接管，也不许点亮，否则"快速点下层"会点空
+            Hover(bar.RocketCenterScreen, 300);
+            log.Check("快速划过不接管", Fell());
+            log.Check("穿透态不点亮按钮", hoverRocket?.GetValue(bar) is false);
+            SetCursorPos(away.X, away.Y);
+            Pump(200);
+            log.Check("划过之后仍穿透", Fell());
+
+            // 2. 驻留 0.75s：0.6s 还穿透且不亮，之后能接管并点亮
+            Hover(bar.RocketCenterScreen, 600);
+            log.Check("驻留 0.6s 仍穿透", Fell());
+            log.Check("驻留中不点亮按钮", hoverRocket?.GetValue(bar) is false);
+            log.Check("驻留 0.75s 后已接管", Glue(bar.RocketCenterScreen, 900), "驻留够久但仍是穿透态");
+            log.Check("接管后才点亮按钮", hoverRocket?.GetValue(bar) is true);
+
+            // 3. 接管后手不动（连点/双击场景）：不能自己收回
+            Pump(600);
+            log.Check("接管后手不动保持可点", !Fell());
+
+            // 4. 手一移开就得收回，这样"点完按钮马上去点下层"不漏；点亮和气泡也一起收掉
+            SetCursorPos(away.X, away.Y);
+            log.Check("移开即收回穿透", WaitFor(true, 300), "150ms 内该收回");
+            log.Check("收回后熄灭按钮", hoverRocket?.GetValue(bar) is false);
+
+            // 5. 抖动：在按钮上沿和下沿之间跳（各距中心 12px，超过 8px 阈值、但都在按钮里）应重新计时。
+            //    只动纵向是因为横坐标会随条变宽而漂，纵向不会。
+            Hover(bar.RocketCenterScreen, 400);
+            var top = bar.RocketCenterScreen();
+            SetCursorPos(top.X, top.Y - 12);
+            Pump(300);
+            var bottom = bar.RocketCenterScreen();
+            SetCursorPos(bottom.X, bottom.Y + 12);
+            Pump(450);
+            log.Check("位移超阈值重新计时", Fell(), "重新计时后 0.45s 不该已接管");
+            log.Check("重新计时后还能接管", Glue(bar.RocketCenterScreen, 900), "重新计时后 3 次机会都没接管");
+            SetCursorPos(away.X, away.Y);
+            WaitFor(true, 300);
+
+            // 6. 图钉、箭头走同一套判定，也要能驻留接管
+            log.Check("图钉驻留接管", Glue(bar.PinCenterScreen, 900));
+            SetCursorPos(away.X, away.Y);
+            log.Check("图钉移开收回", WaitFor(true, 300));
+
+            log.Check("箭头驻留接管", Glue(bar.ArrowCenterScreen, 900));
+            SetCursorPos(away.X, away.Y);
+            log.Check("箭头移开收回", WaitFor(true, 300));
+
+            // 7. 收尾：光标还给用户，条必须回到穿透
+            SetCursorPos(start.X, start.Y);
+            Pump(200);
+            log.Check("收尾回到穿透", Fell());
+
+            main.Close();
+            return Finish(log, directory, "pttest.log");
+        }
+
+        /// <summary>
         /// 悬停诊断：把鼠标放到收起的细线上，逐拍打印长条自己的视角（窗口位置/光标位置/内部状态），
         /// 用来看"鼠标明明在线上却不展开"到底卡在哪一步。
         /// </summary>
@@ -3198,6 +3338,38 @@ namespace SysDeck
                 }
             }
 
+            // 鼠标穿透三档：设置页第 3 格点下去要真的切成「智能穿透」并立刻落盘
+            if (settingsPanel is UI.IslandPanel ptSeg && !settingsPanel.IsDisposed)
+            {
+                const System.Reflection.BindingFlags priv = System.Reflection.BindingFlags.NonPublic;
+                var segRectMethod = typeof(UI.IslandPanel).GetMethod("PtSegRect", priv | System.Reflection.BindingFlags.Static);
+                var ptHit = typeof(UI.IslandPanel).GetMethod("HitTest", priv | System.Reflection.BindingFlags.Instance);
+                var ptClick = typeof(UI.IslandPanel).GetMethod("HandleClick", priv | System.Reflection.BindingFlags.Instance);
+                var baseField = typeof(UI.IslandPanel).GetField("HitPenetrateBase", priv | System.Reflection.BindingFlags.Static);
+                log.Check("反射取到 PtSegRect/HitTest/HandleClick/HitPenetrateBase",
+                    segRectMethod != null && ptHit != null && ptClick != null && baseField != null);
+                if (segRectMethod != null && ptHit != null && ptClick != null && baseField != null)
+                {
+                    // 面板是按逻辑像素画的、实际窗口按 DPI 放大：拿 HeightLogical 反推缩放比，
+                    // 别用 DeviceDpi（这个进程里它报的是 96，和真实窗口对不上）
+                    var heightField = typeof(UI.IslandPanel).GetField("HeightLogical", priv | System.Reflection.BindingFlags.Static);
+                    var heightLogical = heightField == null ? 0f : (float)heightField.GetRawConstantValue()!;
+                    var scale = heightLogical > 0 ? ptSeg.ClientSize.Height / heightLogical : 1f;
+                    var baseIdx = (int)baseField.GetRawConstantValue()!;
+                    var r2 = (RectangleF)segRectMethod.Invoke(null, new object[] { 2 })!;
+                    var clickAt = new Point((int)((r2.X + r2.Width / 2) * scale), (int)((r2.Y + r2.Height / 2) * scale));
+                    var idx = (int)(ptHit.Invoke(ptSeg, new object[] { clickAt }) ?? -99);
+                    log.Check("设置页第 3 格 热区落在智能穿透", idx == baseIdx + 2, $"点={clickAt} 命中={idx} 基准={baseIdx}");
+
+                    ptClick.Invoke(ptSeg, new object[] { idx });
+                    log.Check("点第 3 格 → 档位=智能穿透", main.Settings.PenetrateMode == 2, $"档位={main.Settings.PenetrateMode}");
+                    var onDisk = AppSettings.Load().PenetrateMode;
+                    log.Check("点第 3 格 → 立刻落盘", onDisk == 2, $"文件里={onDisk}");
+                    main.Settings.PenetrateMode = 0;   // 还原成默认档，后面的托盘断言按 0 档比
+                    main.Settings.Save();
+                }
+            }
+
             // 托盘/球右键菜单：跟主题一致，主题子菜单里当前那套带勾
             var trayMenu = main.TrayMenu;
             trayMenu.Show(main, new Point(260, 260));
@@ -3241,6 +3413,33 @@ namespace SysDeck
         main.SetTheme(UI.ThemeKind.Frost);
         for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
     }
+
+            // 托盘一级「鼠标穿透」：三个子项，拉开时按当前档刷「●」前缀，只该有一个
+            ToolStripMenuItem? ptRoot = null;
+            foreach (ToolStripItem each in trayMenu.Items)
+                if (each is ToolStripMenuItem miPt && miPt.Text == "鼠标穿透") { ptRoot = miPt; break; }
+
+            log.Check("托盘一级有「鼠标穿透」", ptRoot != null);
+            if (ptRoot != null)
+            {
+                log.Check("「鼠标穿透」正好三个子项", ptRoot.DropDownItems.Count == 3, $"子项={ptRoot.DropDownItems.Count}");
+                ptRoot.ShowDropDown();
+                for (var i = 0; i < 12; i++) { Application.DoEvents(); Thread.Sleep(10); }
+
+                var dotted = 0;
+                var dottedName = string.Empty;
+                for (var i = 0; i < ptRoot.DropDownItems.Count; i++)
+                    if (ptRoot.DropDownItems[i].Text.StartsWith("●", StringComparison.Ordinal))
+                    {
+                        dotted++;
+                        dottedName = AppSettings.PenetrateName(i);
+                    }
+
+                var curName = AppSettings.PenetrateName(AppSettings.PenetrateClamp(main.Settings.PenetrateMode));
+                log.Check("「鼠标穿透」只勾一个 且勾在当前档", dotted == 1 && dottedName == curName,
+                    $"勾了 {dotted} 个（{dottedName}），当前档={curName}");
+                log.Info("鼠标穿透子项：" + string.Join(" | ", ptRoot.DropDownItems.Cast<ToolStripItem>().Select(x => x.Text)));
+            }
 
     trayMenu.Close();
             for (var i = 0; i < 6; i++) { Application.DoEvents(); Thread.Sleep(10); }
@@ -3484,12 +3683,19 @@ namespace SysDeck
                 log.Check("透明度拨到 50% 长条变淡", alphaAtHalf < alphaAtFull, $"满值={alphaAtFull} 半值={alphaAtHalf}");
                 log.Check("透明度只作用于长条 不动全局 alpha", UI.GlassForm.GlobalAlpha == globalBefore,
                     $"全局 alpha 之前={globalBefore} 现在={UI.GlassForm.GlobalAlpha}");
-                main.SetOpacity(0.2, true);                   // 滑块最低档：整条（含文字）都该跟着淡
+                main.SetOpacity(0.2, true);                   // 20% 档
                 for (var i = 0; i < 12; i++) { Application.DoEvents(); Thread.Sleep(10); }
                 if (alphaBar is GlassForm minGlass) Save(minGlass, Path.Combine(directory, "start-mini-alpha-min.png"));
     var alphaAtMin = (int)(alphaProp?.GetValue(alphaBar) ?? 0);
     log.Info($"透明度最低档 20% alpha={alphaAtMin} 一半时={alphaAtHalf}");
     log.Check("透明度 20% 比 50% 更淡", alphaAtMin < alphaAtHalf, $"20%={alphaAtMin} 50%={alphaAtHalf}");
+
+                // 滑条只管底板：拨到 0 时底板真的全透（只剩文字和按钮，靠描边托住）
+                main.SetOpacity(0.0, true);
+                for (var i = 0; i < 12; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                if (alphaBar is GlassForm zeroGlass) Save(zeroGlass, Path.Combine(directory, "start-mini-alpha-zero.png"));
+                var alphaAtZero = (int)(alphaProp?.GetValue(alphaBar) ?? -1);
+                log.Check("底板能真的到 0（全透只剩文字）", alphaAtZero == 0, $"0% 档 alpha={alphaAtZero}");
                 main.SetOpacity(1.0, true);
                 for (var i = 0; i < 12; i++) { Application.DoEvents(); Thread.Sleep(10); }
             }

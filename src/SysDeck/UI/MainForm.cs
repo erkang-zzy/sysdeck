@@ -440,26 +440,27 @@ namespace SysDeck.UI{
              
         }
          public void SetOpacity(double value, bool refreshAll = false) {
-             _settings.Opacity = Num.Clamp(value, 0.2, 1.0);
+             _settings.Opacity = Num.Clamp(value, 0.0, 1.0);
              ApplyOpacityToGlass(refreshAll);
              if (refreshAll) _settings.Save();
              
         }
          /// <summary>拖动中：只改内存里的值，不写盘；长条立刻按新透明度重画，别的页面不动。</summary>
          public void ApplyOpacityValue(double value) {
-             _settings.Opacity = Num.Clamp(value, 0.2, 1.0);
+             _settings.Opacity = Num.Clamp(value, 0.0, 1.0);
              _mini?.Repaint();
              
         }
          /// <summary>拖动中由主窗自己补一帧（节流后调用，避免每个鼠标事件都整窗重推）。</summary>
          public void RefreshOpacityFrame() => Render();
          internal static int OpacityToAlpha(double opacity) {
-             // 底板透明度：40% 明显透，100% 完全实心（255）            
-            // 40% 以上沿用原来的线性段；20%~40% 再往下走一档，最低真的能到"几乎看不见"
+             // 滑条只管底板，文字另有一套保底（见 MiniBar.PaintContent），
+             // 所以底板可以一路放到 0：全透时条上只剩文字和按钮，像 RTSS 那种纯 HUD。
+             // 0 → 0、20% → 64、40% → 128、100% → 255，两头都是线性。
             var alpha = opacity >= 0.4
                 ? 128 + (opacity - 0.4) / 0.6 * 127
-                : 60 + (opacity - 0.2) / 0.2 * 68;
-            return Num.Clamp((int)Math.Round(alpha), 60, 255);
+                : opacity / 0.4 * 128;
+            return Num.Clamp((int)Math.Round(alpha), 0, 255);
              
         }
          /// <summary>透明度只作用于小长条，其他页面保持默认底板 alpha，不跟着滑块变。</summary>
@@ -588,6 +589,7 @@ namespace SysDeck.UI{
         private ContextMenuStrip BuildTrayMenu() {
              var menu = ThemedMenu.Create();
              menu.Items.Add(BuildTaskbarMenu());
+             menu.Items.Add(BuildPenetrateMenu());
              menu.Items.Add(new ToolStripSeparator());
              menu.Items.Add(ThemedMenu.Item("检查更新…", () => CheckUpdates(true)));
              menu.Items.Add(new ToolStripSeparator());
@@ -601,6 +603,43 @@ namespace SysDeck.UI{
 
         private static string Tick(bool on) => on ? "✓  " : "　　";
         private static string Dot(bool on) => on ? "●  " : "　　";
+
+        /// <summary>
+        /// 托盘里的「鼠标穿透」：和设置页那一排是同三档、同一组设置键，勾在当前档上。
+        /// 点完长条下一轮（30ms）就按新档位走，不用重启。
+        /// </summary>
+        private ToolStripMenuItem BuildPenetrateMenu()
+        {
+            var root = new ToolStripMenuItem("鼠标穿透") { Padding = new Padding(2, 4, 2, 4) };
+            var items = new ToolStripMenuItem[3];
+            for (var i = 0; i < 3; i++)
+            {
+                var mode = i;
+                var item = ThemedMenu.Item(AppSettings.PenetrateName(i), () => SetPenetrateMode(mode));
+                items[i] = item;
+                root.DropDownItems.Add(item);
+            }
+
+            // 每次拉开按当前设置刷勾；文字没变就不赋值（赋值会触发一次重排）
+            root.DropDownOpening += (_, _) =>
+            {
+                var cur = AppSettings.PenetrateClamp(_settings.PenetrateMode);
+                for (var i = 0; i < 3; i++)
+                {
+                    var text = Dot(cur == i) + AppSettings.PenetrateName(i);
+                    if (items[i].Text != text) items[i].Text = text;
+                }
+            };
+
+            return root;
+        }
+
+        /// <summary>鼠标穿透档位：写盘即可，小长条每 30ms 现读一次。</summary>
+        internal void SetPenetrateMode(int mode)
+        {
+            _settings.PenetrateMode = AppSettings.PenetrateClamp(mode);
+            _settings.Save();
+        }
 
         /// <summary>
         /// 托盘里的「任务栏透明」：照 TranslucentTB 的套路，但只留场景这一层——

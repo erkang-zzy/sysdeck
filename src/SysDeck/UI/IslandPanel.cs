@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -29,14 +29,14 @@ namespace SysDeck.UI
     {
         // ---------- 布局（逻辑像素） ----------
         private const float WidthLogical = 352f;
-        private const float HeightLogical = 546f;
+        private const float HeightLogical = 602f;
         private const float PadX = 16f;
 
         // 右侧竖排栏：透明度竖滑条 + 竖写的说明字。内容区到 ContentRight 为止，别压上去
         private const float RailWidth = 44f;
         private const float ContentRight = WidthLogical - RailWidth;
         private const float RailTop = 94f;
-        private const float RailBottom = 452f;
+        private const float RailBottom = 508f;
 
         private const float TitleTop = 4f;
         private const float ActionTop = 30f;
@@ -60,25 +60,32 @@ namespace SysDeck.UI
 
         // 自动清理：标题 + 开关一行，阈值一行，间隔一行
         private const float Sep3Y = 278f;
-        private const float AutoTitleTop = 282f;
-        private const float AutoPctTop = 306f;
-        private const float AutoMinTop = 336f;
+
+        // 鼠标穿透：标题 + 三档（全程关闭 / 全程开启 / 智能穿透）
+        private const float PtTitleTop = 282f;
+        private const float PtSegTop = 300f;
+        private const float PtSegH = 26f;
+
+        private const float Sep3bY = 334f;
+        private const float AutoTitleTop = 338f;
+        private const float AutoPctTop = 362f;
+        private const float AutoMinTop = 392f;
         private const float AutoChipH = 24f;
         private const float AutoLabelW = 46f;
 
-        private const float Sep4Y = 368f;
-        private const float Sec3Top = 372f;
-        private const float SegTop = 388f;
+        private const float Sep4Y = 424f;
+        private const float Sec3Top = 428f;
+        private const float SegTop = 444f;
         private const float SegH = 26f;
 
         // 任务栏外观：四个档位（关 / 全透明 / 模糊 / 亚克力）
-        private const float Sep4bY = 420f;
-        private const float TbTitleTop = 424f;
-        private const float TbSegTop = 442f;
+        private const float Sep4bY = 476f;
+        private const float TbTitleTop = 480f;
+        private const float TbSegTop = 498f;
         private const float TbSegH = 26f;
 
-        private const float Sep5Y = 476f;
-        private const float InfoTop = 482f;
+        private const float Sep5Y = 532f;
+        private const float InfoTop = 538f;
         private const float InfoH = 22f;
         // ---------- 热区编号 ----------
         private const int HitNone = -1;
@@ -94,6 +101,7 @@ namespace SysDeck.UI
         private const int HitAutoPctBase = 60;
         private const int HitAutoMinBase = 70;
         private const int HitTaskbarBase = 80;
+        private const int HitPenetrateBase = 90;
 
         private static readonly int[] PctSteps = { 85, 90, 95 };
         private static readonly int[] MinSteps = { 15, 30, 60 };
@@ -123,6 +131,9 @@ namespace SysDeck.UI
         private readonly Font _fChip = new("Noto Sans SC Medium", 8.5f);
         private readonly Font _fRow = new("Noto Sans SC Medium", 8.8f);
         private readonly Font _fVersion = new("Noto Sans SC Light", 7.4f);
+
+        /// <summary>说明小字（穿透档位的含义那类）：比 _fVersion 略粗一档，浅底上才看得清。</summary>
+        private readonly Font _fHint = new("Noto Sans SC Medium", 7.6f);
         private readonly Font _fAction = new("Noto Sans SC", 8.6f, FontStyle.Bold);
 
         private readonly Timer _refresh;
@@ -280,6 +291,7 @@ namespace SysDeck.UI
                 _fChip.Dispose();
                 _fRow.Dispose();
                 _fVersion.Dispose();
+            _fHint.Dispose();
                 _fAction.Dispose();
             }
 
@@ -390,6 +402,16 @@ namespace SysDeck.UI
             for (var i = 0; i < 4; i++) DrawSettingCell(g, i, pal);
 
             DrawDivider(g, Sep3Y, pal);
+
+            // 鼠标穿透：全程关闭 / 全程开启 / 智能穿透
+            TextOut(g, "鼠标穿透", _fSection, pal.TextMuted, new RectangleF(PadX, PtTitleTop, 200f, 14f));
+            var ptHint = PtHint(AppSettings.PenetrateClamp(_main.Settings.PenetrateMode));
+            if (ptHint.Length > 0)
+                TextOut(g, ptHint, _fHint, pal.TextMuted,
+                    new RectangleF(WidthLogical - PadX - RailWidth - 6f - 230f, PtTitleTop, 230f, 14f), ContentAlignment.TopRight);
+            DrawPenetrateSegments(g, pal);
+
+            DrawDivider(g, Sep3bY, pal);
 
             // 自动清理：阈值 + 间隔，和内存优化页那份设置是同一组键
             DrawAutoClean(g, pal);
@@ -636,6 +658,38 @@ namespace SysDeck.UI
             }
         }
 
+        /// <summary>鼠标穿透：三格分段（全程关闭 / 全程开启 / 智能穿透）。</summary>
+        private void DrawPenetrateSegments(Graphics g, Palette pal)
+        {
+            var current = AppSettings.PenetrateClamp(_main.Settings.PenetrateMode);
+            for (var i = 0; i < 3; i++)
+            {
+                var rect = PtSegRect(i);
+                var selected = current == i;
+                var lit = _hover == HitPenetrateBase + i;
+
+                DrawEmboss(g, rect, 8f, pal, lit, true, selected ? pal.Accent : (Color?)null);
+                TextOut(g, AppSettings.PenetrateName(i), _fChip,
+                    selected ? pal.AccentText : pal.ChipText, rect, ContentAlignment.MiddleCenter);
+            }
+        }
+
+        /// <summary>三格等宽，中间留 6px；直接算不缓存，改高改宽都不怕。</summary>
+        private static RectangleF PtSegRect(int index)
+        {
+            const float gap = 6f;
+            var w = (ContentRight - PadX * 2f - gap * 2f) / 3f;
+            return new RectangleF(PadX + index * (w + gap), PtSegTop, w, PtSegH);
+        }
+
+        /// <summary>档位右边那句小字：让人一眼看出这档到底什么意思、要改去哪儿改。</summary>
+        private static string PtHint(int mode) => mode switch
+        {
+            1 => "全程穿透，更改去托盘图标右键",
+            2 => "悬停时智能判断",
+            _ => "小长条鼠标穿透关闭"
+        };
+
         /// <summary>右侧竖排栏：透明度滑条（低在下、高在上）+ 竖着写的说明字。</summary>
         private void DrawOpacityRail(Graphics g, Palette pal)
         {
@@ -645,7 +699,8 @@ namespace SysDeck.UI
             using (var path = RoundedPath(track, track.Width / 2f))
                 g.FillPath(back, path);
 
-            var ratio = Num.Clamp((float)((_main.Settings.Opacity - 0.2) / 0.8), 0f, 1f);
+            // 滑条只调底板：0% 全透（只剩文字和按钮）/ 100% 实心
+            var ratio = Num.Clamp((float)_main.Settings.Opacity, 0f, 1f);
             var knobY = track.Bottom - track.Height * ratio;
 
             // 已选中的那一段：从圆钮铺到底
@@ -664,7 +719,7 @@ namespace SysDeck.UI
                 g.DrawEllipse(ring, cx - 5.2f, knobY - 5.2f, 10.4f, 10.4f);
 
             // 竖写的字：一个字一个字正着往下摞（不旋转），整体按滑条高度居中
-            DrawVerticalCaption(g, $"透明度 {(int)Math.Round(_main.Settings.Opacity * 100)}%",
+            DrawVerticalCaption(g, $"底板 {(int)Math.Round(_main.Settings.Opacity * 100)}%",
                 WidthLogical - 14f, pal);
         }
 
@@ -769,6 +824,10 @@ namespace SysDeck.UI
             if (TaskbarGlass.Supported)
                 for (var i = 0; i < 4; i++)
                     if (_tbSegRects[i].Contains(point)) return HitTaskbarBase + i;
+
+            // 鼠标穿透三档
+            for (var i = 0; i < 3; i++)
+                if (PtSegRect(i).Contains(point)) return HitPenetrateBase + i;
 
             // 自动清理：开关 + 阈值/间隔各三块
             if (AutoSwitchRect.Contains(point)) return HitAutoClean;
@@ -886,6 +945,16 @@ namespace SysDeck.UI
                     return;
             }
 
+            // 鼠标穿透：三档，写盘就生效（小长条每 30ms 现读一次档位，不用重启、不用重开面板）
+            if (hit >= HitPenetrateBase && hit < HitPenetrateBase + 3)
+            {
+                var st = _main.Settings;
+                st.PenetrateMode = hit - HitPenetrateBase;
+                st.Save();
+                Render();
+                return;
+            }
+
             // 自动清理：开关 + 阈值 + 间隔，和内存优化页写的是同一组设置键
             if (hit == HitAutoClean)
             {
@@ -959,7 +1028,7 @@ namespace SysDeck.UI
             // 竖滑条：往上拖变不透明，往下拖变透
             var ratio = Num.Clamp((track.Bottom - y) / track.Height, 0f, 1f);
 
-            _main.ApplyOpacityValue(0.20 + ratio * 0.80);
+            _main.ApplyOpacityValue(ratio);
             var now = Num.TickMs;
 
             // 滑块跟手：最多每 12ms 重画一次；主窗用 30ms 补一帧即可
