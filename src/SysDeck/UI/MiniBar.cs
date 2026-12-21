@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -17,7 +17,7 @@ namespace SysDeck.UI
     ///   不置顶 —— 鼠标一离开就收成屏幕顶边的一条细线，鼠标碰上去再展开。
     /// 不抢焦点（WS_EX_NOACTIVATE），压在游戏上点了也不会把游戏切出去。
     /// </summary>
-    public sealed class MiniBar : GlassForm
+    public sealed partial class MiniBar : GlassForm
     {
         private const float HeightLogical = 26f;
         private const float CollapsedLogical = 10f;   // 收起时窗口留的高度：线只有 3px，热区留 10px 才好碰
@@ -26,6 +26,12 @@ namespace SysDeck.UI
         private const float PadRight = 6f;
         private const float PinWidth = 20f;
         private const float ButtonGap = 4f;
+
+        /// <summary>数字那圈深色描边的不透明度：底板全透时靠它托住白字（对齐 RTSS 的 OSD shadow 思路）。</summary>
+        private const int HaloAlpha = 150;
+
+        /// <summary>火箭、图钉两个图标的深色垫底：叠四次会互相加深，所以比数字那圈淡一点。</summary>
+        private const int HaloAlphaGlyph = 110;
 
         // 最左边的竖火箭（一键加速）：离图钉最远，点加速不会误碰置顶
         private const float RocketWidth = 20f;
@@ -201,6 +207,8 @@ namespace SysDeck.UI
             _hoverWatch.Tick += (_, _) => Core.Probe.Run("WatchHover", WatchHover);
 
             ApplyPinState();
+
+            PtInit();   // 鼠标穿透：轮询常驻（智能档 30ms、其余档 250ms），档位每轮现读设置
         }
 
         /// <summary>点条身时请求展开详情面板。</summary>
@@ -557,11 +565,13 @@ namespace SysDeck.UI
         {
             if (!Alive || !Visible || !_placed) return;
 
-            var inside = Bounds.Contains(Cursor.Position);
+            // 判命中要走真实屏幕矩形：条是 SetWindowPos 挪的，Form.Bounds 会过期（穿透模块同款踩坑）
+            var screen = PtScreenRect();
+            var inside = screen.Contains(Cursor.Position);
             if (inside != _diagInside || _animating)
             {
                 _diagInside = inside;
-                Diag($"看鼠标 inside={inside} cursor={Cursor.Position} bounds={Bounds} " +
+                Diag($"看鼠标 inside={inside} cursor={Cursor.Position} rect={screen} " +
                      $"collapsed={_collapsed} anim={_animating} detail={_detailOpen} pinned={_main.Settings.MiniPinned}");
             }
 
@@ -846,31 +856,40 @@ namespace SysDeck.UI
                 h = vh;
             }
 
-            var alpha = Num.Clamp(Alpha, 60, 250);
-
-            // 底板和文字一起淡：只淡底板的话，透明度拉到最低时白字还死死挡着，看着就不透。
-            // 文字比底板稍实一点，低透明度下也还认得出。
-            var k = alpha / 250f;
-            var textA = Num.Clamp((int)Math.Round(255 * k) + 40, 0, 255);
+            // 滑条只管底板，文字不再跟着一起掉：底板能一路到 0，数字保底 80%（204）并带一圈深色描边，
+            // 这样全透时白字压在浅色壁纸上也读得清，不会像以前那样整条一起糊掉。
+            var alpha = Num.Clamp(Alpha, 0, 250);
+            var k = Math.Max(0.45f, alpha / 250f);            // 按钮/描边跟着淡，但留个底，别彻底看不见
+            var textA = Num.Clamp(204 + (int)Math.Round(51 * alpha / 250f), 204, 255);
+            var lineA = Num.Clamp(alpha + 60, 70, 200);       // 收起后那条细线：跟底板走
+            var haloA = (int)Math.Round(HaloAlpha * (1f - alpha / 250f));   // 底板越实，描边越没必要
 
             // 游戏里就是同一条横条，只是少了图钉和下拉箭头、只留最关键的几项
             // 收起/展开动画：长条一边缩小一边淡出，细线同时淡入，中间不会硬切
             var t = Num.Clamp(_collapseT, 0f, 1f);
             if (t >= 0.999f)
             {
-                DrawCollapsedLine(g, w, h, textA);
+                DrawCollapsedLine(g, w, h, lineA);
                 return;
             }
 
-            var lineAlpha = (int)Math.Round(textA * t);
+            var lineAlpha = (int)Math.Round(lineA * t);
             var fade = 1f - t;
             alpha = (int)Math.Round(alpha * fade);
             textA = (int)Math.Round(textA * fade);
+            haloA = (int)Math.Round(haloA * fade);
             k *= fade;
+
+            // 底板 alpha 最低留 1：分层窗口的命中判定是按像素 alpha 来的，
+            // 像素全 0 的地方点击会直接漏到下层，条身就点不开了（Rainmeter 的
+            // SolidColor=0,0,0,1 也是同一个道理的土办法）。1/255 肉眼看不出来，但还能接住鼠标。
+            // 必须放在 fade 之后算：动画期间底板也要跟着淡，不然落定那一下会硬切。
+            var plateA = Math.Max(1, alpha);
+            var glyphHalo = (int)Math.Round(HaloAlphaGlyph * (1f - alpha / 250f));
 
             using (var path = RoundedPath(new RectangleF(0.5f, 0.5f, w - 1f, h - 1f), 7f))
             {
-                using (var fill = new SolidBrush(Color.FromArgb(alpha, 18, 24, 34)))
+                using (var fill = new SolidBrush(Color.FromArgb(plateA, 18, 24, 34)))
                     g.FillPath(fill, path);
                 using (var border = new Pen(Color.FromArgb((int)Math.Round(90 * k), 255, 255, 255), 1f))
                     g.DrawPath(border, path);
@@ -922,10 +941,10 @@ namespace SysDeck.UI
                     var group = mainW + ExtraGap + tempW;
                     var x0 = x + Math.Max(0f, (slot - group) / 2f);
 
-TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
-                        new RectangleF(x0, 0, mainW + 2f, h - 4.5f), ContentAlignment.MiddleCenter);
-                    TextOut(g, extraText, _fTemp,Color.FromArgb(Math.Min(255, textA + 4), 250, 214, 152),
-                        new RectangleF(x0 + mainW + ExtraGap, 0f, tempW + 6f, h - 4.5f), ContentAlignment.MiddleLeft);
+TextOutOutlined(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
+                        new RectangleF(x0, 0, mainW + 2f, h - 4.5f), ContentAlignment.MiddleCenter, haloA);
+                    TextOutOutlined(g, extraText, _fTemp,Color.FromArgb(Math.Min(255, textA + 4), 250, 214, 152),
+                        new RectangleF(x0 + mainW + ExtraGap, 0f, tempW + 6f, h - 4.5f), ContentAlignment.MiddleLeft, haloA);
                 }
                 else if (extraSample.Length > 0)
                 {
@@ -934,22 +953,22 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
                     var tempW = Measure(g, extraSample, _fTemp);
                     var x0 = x + Math.Max(0f, (slot - (mainW + ExtraGap + tempW)) / 2f);
 
-                    TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
-                        new RectangleF(x0, 0, mainW + 2f, h - 4.5f), ContentAlignment.MiddleCenter);
+                    TextOutOutlined(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
+                        new RectangleF(x0, 0, mainW + 2f, h - 4.5f), ContentAlignment.MiddleCenter, haloA);
                 }
                 else
                 {
-                    TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
-                        new RectangleF(x, 0, Math.Max(slot, 1f), h - 4.5f), ContentAlignment.MiddleCenter);
+                    TextOutOutlined(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
+                        new RectangleF(x, 0, Math.Max(slot, 1f), h - 4.5f), ContentAlignment.MiddleCenter, haloA);
                 }
 
                 x += slot;
             }
 
-            DrawRocketButton(g, w, h, k, textA);
+            DrawRocketButton(g, w, h, k, textA, glyphHalo);
             if (!_gameMode)
             {
-                DrawPinButton(g, w, h, k, textA);
+                DrawPinButton(g, w, h, k, textA, glyphHalo);
 
                 // 底边正中的小三角：告诉用户"点这里/往下拉能展开"，整条仍然都能点
                 DrawDownHint(g, w, h, k, textA);
@@ -1059,7 +1078,7 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
         /// 竖火箭 = 一键加速。常态暖白细描边；悬停亮一块底；跑的时候转橙并轻轻摆；
         /// 跑完亮一枚绿勾（900ms）再回常态。点一下就是静默加速，全程不弹窗。
         /// </summary>
-        private void DrawRocketButton(Graphics g, float w, float h, float k, int textA)
+        private void DrawRocketButton(Graphics g, float w, float h, float k, int textA, int glyphHalo)
         {
             var rect = RocketRect(w, h);
 
@@ -1083,18 +1102,28 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
             if (done)
             {
                 // 绿勾：两笔直线，干净利落
+                var tick = new[]
+                {
+                    new PointF(cx - 4.2f, cy + 0.2f),
+                    new PointF(cx - 1.2f, cy + 3.2f),
+                    new PointF(cx + 4.6f, cy - 3.4f)
+                };
+                if (glyphHalo > 0)
+                    using (var haloPen = new Pen(Color.FromArgb(glyphHalo, HaloInk), 4f)
+                           {
+                               StartCap = LineCap.Round,
+                               EndCap = LineCap.Round,
+                               LineJoin = LineJoin.Round
+                           })
+                        g.DrawLines(haloPen, tick);
+
                 using var pen = new Pen(color, 1.9f)
                 {
                     StartCap = LineCap.Round,
                     EndCap = LineCap.Round,
                     LineJoin = LineJoin.Round
                 };
-                g.DrawLines(pen, new[]
-                {
-                    new PointF(cx - 4.2f, cy + 0.2f),
-                    new PointF(cx - 1.2f, cy + 3.2f),
-                    new PointF(cx + 4.6f, cy - 3.4f)
-                });
+                g.DrawLines(pen, tick);
                 return;
             }
 
@@ -1107,6 +1136,21 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
                 using var m = new Matrix();
                 m.RotateAt(angle, new PointF(cx, cy));
                 g.MultiplyTransform(m);
+            }
+
+            // 深色垫底：底板全透时，浅色壁纸上也看得出这枚火箭的轮廓（和数字那圈描边一套逻辑）
+            // 底板越实 halo 越淡（glyphHalo 随 alpha 衰减），到 0 就整段省掉，别再白画四遍
+            if (glyphHalo > 0)
+            {
+                var halo = Color.FromArgb(glyphHalo, HaloInk);
+                for (var i = 0; i < 4; i++)
+                {
+                    var dx = i == 0 ? -0.8f : i == 1 ? 0.8f : 0f;
+                    var dy = i == 2 ? -0.8f : i == 3 ? 0.8f : 0f;
+                    g.TranslateTransform(dx, dy);
+                    DrawRocketShape(g, cx, cy, halo);
+                    g.TranslateTransform(-dx, -dy);
+                }
             }
 
             DrawRocketShape(g, cx, cy, color);
@@ -1224,7 +1268,7 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
         }
 
         /// <summary>图钉：实心浅蓝=常驻置顶，斜着的灰白描边=不置顶（鼠标移开就收线）。</summary>
-        private void DrawPinButton(Graphics g, float w, float h, float k, int textA)
+        private void DrawPinButton(Graphics g, float w, float h, float k, int textA, int glyphHalo)
         {
             var rect = PinRect(w, h);
 
@@ -1266,6 +1310,19 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
                 cap.Transform(rotate);
                 needle.Transform(rotate);
             }
+
+            // 深色垫底：比本体粗一圈，露在边缘外面当描边（实心态也看得见那圈边）
+            if (glyphHalo > 0)
+                using (var haloPen = new Pen(Color.FromArgb(glyphHalo, HaloInk), 3.1f)
+                       {
+                           StartCap = LineCap.Round,
+                           EndCap = LineCap.Round,
+                           LineJoin = LineJoin.Round
+                       })
+                {
+                    g.DrawPath(haloPen, cap);
+                    g.DrawPath(haloPen, needle);
+                }
 
             using var pen = new Pen(color, 1.15f);
             using var brush = new SolidBrush(color);
@@ -1363,43 +1420,10 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
         protected override void OnMouseMove(MouseEventArgs e)
         {
             var s = DpiScale <= 0 ? 1f : DpiScale;
-            var w = ClientSize.Width / s;
-            var h = ClientSize.Height / s;
             var point = new PointF(e.X / s, e.Y / s);
 
-            var pin = !_collapsed && !_gameMode && PinRect(w, h).Contains(point);
-
-            var rocket = !_collapsed && RocketRect(w, h).Contains(point);
-            if (rocket != _hoverRocket)
-            {
-                var wasRocket = _hoverRocket;
-                _hoverRocket = rocket;
-                Render();
-
-                if (rocket && !wasRocket) ShowRocketTip();
-                else if (!rocket && wasRocket) _tip.Hide(this);
-            }
-
-            var arrow = !_collapsed && !_gameMode && ArrowRect(w, h).Contains(point);
-            if (arrow != _hoverArrow)
-            {
-                var wasArrow = _hoverArrow;
-                _hoverArrow = arrow;
-                Render();                    // 浮板压上去才亮起来，平时只是一块很淡的底
-
-                if (arrow && !wasArrow) ShowArrowTip();
-                else if (!arrow && wasArrow) _tip.Hide(this);
-            }
-
-            if (pin != _hoverPin)
-            {
-                var wasPin = _hoverPin;
-                _hoverPin = pin;
-                Render();
-
-                if (pin && !wasPin) ShowPinTip();
-                else if (!pin && wasPin) _tip.Hide(this);
-            }
+            // 判定逻辑和穿透态的轮询共用一份，见 MiniBar.PassThrough.SyncHover
+            SyncHover(point, true);
 
             base.OnMouseMove(e);
         }
@@ -1443,6 +1467,16 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
         {
             var s = DpiScale <= 0 ? 1f : DpiScale;
             var rect = PinRect(ClientSize.Width / s, ClientSize.Height / s);
+            return PointToScreen(new Point(
+                (int)Math.Round((rect.X + rect.Width / 2f) * s),
+                (int)Math.Round((rect.Y + rect.Height / 2f) * s)));
+        }
+
+        /// <summary>自检用：一键加速按钮中心的屏幕坐标。</summary>
+        internal Point RocketCenterScreen()
+        {
+            var s = DpiScale <= 0 ? 1f : DpiScale;
+            var rect = RocketRect(ClientSize.Width / s, ClientSize.Height / s);
             return PointToScreen(new Point(
                 (int)Math.Round((rect.X + rect.Width / 2f) * s),
                 (int)Math.Round((rect.Y + rect.Height / 2f) * s)));
@@ -1573,6 +1607,7 @@ TextOut(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
         {
             if (disposing)
             {
+                PtStop();
                 _hoverWatch.Stop();
                 _hoverWatch.Dispose();
                 _rocketTimer.Stop();

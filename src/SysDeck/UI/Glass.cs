@@ -863,6 +863,33 @@ namespace SysDeck.UI
             g.DrawString(text, font, brush, rect, FormatFor(align));
         }
 
+        /// <summary>描边/垫底统一用的深色：只在浅色底上撑轮廓，别用纯黑，太硬。</summary>
+        protected static readonly Color HaloInk = Color.FromArgb(10, 14, 22);
+
+        /// <summary>
+        /// 带一圈深色描边的文字。底板拉到全透时，白字要压在花花绿绿的壁纸上也认得出，
+        /// 靠的就是这圈影子（RTSS 的 OSD shadow、Rainmeter 的 StringEffect=Shadow 都是这个思路）。
+        /// 只在四个方向各偏 0.8px 画一遍，成本可以忽略。
+        /// </summary>
+        protected static void TextOutOutlined(Graphics g, string text, Font font, Color color, RectangleF rect,
+            ContentAlignment align, int outlineAlpha)
+        {
+            if (outlineAlpha > 0 && !string.IsNullOrEmpty(text))
+            {
+                var f = FormatFor(align);
+                using var halo = new SolidBrush(Color.FromArgb(outlineAlpha, HaloInk));
+                for (var i = 0; i < 4; i++)
+                {
+                    var dx = i == 0 ? -0.8f : i == 1 ? 0.8f : 0f;
+                    var dy = i == 2 ? -0.8f : i == 3 ? 0.8f : 0f;
+                    g.DrawString(text, font, halo,
+                        new RectangleF(rect.X + dx, rect.Y + dy, rect.Width, rect.Height), f);
+                }
+            }
+
+            TextOut(g, text, font, color, rect, align);
+        }
+
         // 对齐方式只有 9 种，每帧几十次 new StringFormat 纯属给 GC 添活。
         // StringFormat 不是线程安全的，所以按线程缓存（绘制本来都在 UI 线程，自检里偶尔别的线程也算得对）。
         [ThreadStatic] private static StringFormat?[]? _formats;
