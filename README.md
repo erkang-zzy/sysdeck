@@ -16,19 +16,19 @@
 ## 界面
 
 <p align="center">
-  <img src="docs/screenshots/mini-bar.png" width="620" alt="常驻小长条">
+  <img src="docs/screenshots/mini-bar.png?v=0.1.5" width="620" alt="常驻小长条">
   <br><sub>常驻小长条，贴桌面顶部。点最左侧的火箭一键深度加速，右侧图钉切换置顶，整体可收起成悬浮球</sub>
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/island-panel.png" width="330" alt="岛面板">
+  <img src="docs/screenshots/island-panel.png?v=0.1.5" width="330" alt="岛面板">
   &nbsp;&nbsp;&nbsp;
-  <img src="docs/screenshots/tray-menu.png" width="330" alt="右键菜单">
+  <img src="docs/screenshots/tray-menu.png?v=0.1.5" width="330" alt="右键菜单">
   <br><sub>左：岛面板，点小长条展开　右：右键菜单，鼠标穿透、任务栏分档与按场景切换</sub>
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/settings.png" width="330" alt="设置页">
+  <img src="docs/screenshots/settings.png?v=0.1.5" width="330" alt="设置页">
   <br><sub>设置页：显示项、鼠标穿透、自动清理、三套主题、任务栏档位</sub>
 </p>
 
