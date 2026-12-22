@@ -27,7 +27,9 @@ namespace SysDeck.Core
 
         private volatile int _rtssPid;
         private volatile int _rtssFps = -1;
-        private int _rtssAt;
+
+        /// <summary>RTSS 那条线程写、UI 线程读，必须 volatile——否则 JIT 可能把旧值一直留在寄存器里。</summary>
+        private volatile int _rtssAt;
 
         private volatile bool _dxgiAlive;
         private volatile int _screenFps = -1;
@@ -64,6 +66,26 @@ namespace SysDeck.Core
         {
             var pid = ForegroundPid();
 
+            // 1) ETW：自己数前台进程提交的帧，和小飞机是同一个测量点，且不用求别人。
+            //    以前这里排在 RTSS 后面，等于有 RTSS 的机器上我们只是转发它的数；
+            //    对拍过之后（均值差 0.02~0.10 帧）改回自己算，RTSS 退成备选。
+            if (pid > 0 && _etw.TryGetFps(pid, out var etwFps))
+            {
+                // 刚丢过事件的那几秒，窗口里的帧本身就少了，算出来的数一定偏小。
+                // 这种时候显示 -- 比显示一个错的数更诚实（小飞机不会丢，我们也别装作没丢）。
+                if (_etw.RecentlyLossy)
+                {
+                    Source = SourceEtw;
+                    Fps = -1;
+                    return;
+                }
+
+                Source = SourceEtw;
+                Fps = etwFps >= 1 ? etwFps : -1;   // 一帧没交就是没在渲染，显示 -- 而不是 0
+                return;
+            }
+
+            // 2) RTSS 共享内存：只在我们自己数不到帧时兜底（D3D9 / OpenGL 之类不经过 DXGI 的）
             var rtssFps = _rtssFps;
             if (pid > 0 && pid == _rtssPid && rtssFps >= 0 &&
                 unchecked(Environment.TickCount - _rtssAt) < 3000)
@@ -73,15 +95,10 @@ namespace SysDeck.Core
                 return;
             }
 
-            // ETW 数的是前台进程自己提交的帧，独占全屏也算数，优先用它
-            if (pid > 0 && _etw.TryGetFps(pid, out var etwFps))
-            {
-                Source = SourceEtw;
-                Fps = etwFps >= 1 ? etwFps : -1;   // 一帧没交就是没在渲染，显示 -- 而不是 0
-                return;
-            }
-
-            if (_dxgiAlive)
+            // 3) 屏幕呈现帧数：只有在 ETW 一条事件都收不到的时候才有意义。
+            //    它数的是桌面合成器上屏的帧（约等于刷新率），跟"这个游戏交了多少帧"没关系；
+            //    游戏刚启动、首帧还没交的那一秒拿它顶替，就会先亮出一个 60 或者个位数，纯属骗人。
+            if (_dxgiAlive && !_etw.Active)
             {
                 var screen = _screenFps;
                 // 桌面静止时呈现帧数会掉到 0，那不是"游戏 0 帧"，而是没在动，直接当作无数据
@@ -103,6 +120,23 @@ namespace SysDeck.Core
 
         /// <summary>自检用：ETW 那条路的实时状态。</summary>
         public string EtwDiag => _etw.Diag;
+
+        /// <summary>对拍用：ETW 这条路的内部句柄（拿逐秒整数、直方图、丢事件计数）。</summary>
+        internal EtwFps Etw => _etw;
+
+        /// <summary>对拍用：RTSS 共享内存里最后读到的帧率，以及它的 pid（没读到就是 -1 / 0）。</summary>
+        /// <summary>对拍用：把读 RTSS 的对象钉在这个 pid 上（测试时前台容易被别的窗口抢走）。</summary>
+        internal int PinPid
+        {
+            get => _pinPid;
+            set => _pinPid = value;
+        }
+
+        private volatile int _pinPid;
+
+        internal int RtssFpsRaw => _rtssFps;
+
+        internal int RtssPidRaw => _rtssPid;
 
         /// <summary>自检用：当前帧率最高的几个进程。</summary>
         public System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<int, int>> EtwTop(int count) =>
@@ -152,7 +186,7 @@ namespace SysDeck.Core
             // 结构跟着 RTSS 版本变过，字段位置固定但 stride 会变，所以按头部给的 stride 走
             if (entrySize < 300 || arrayOffset <= 0 || arraySize <= 0 || arraySize > 4096) return;
 
-            var pid = ForegroundPid();
+            var pid = PinPid > 0 ? PinPid : ForegroundPid();
             if (pid <= 0) return;
 
             for (var i = 0; i < arraySize; i++)
@@ -497,7 +531,8 @@ namespace SysDeck.Core
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
-        private static int ForegroundPid()
+        /// <summary>当前前台窗口的进程号（前台是我们自己时算 0）。对拍/诊断也用这个。</summary>
+        internal static int ForegroundPid()
         {
             try
             {

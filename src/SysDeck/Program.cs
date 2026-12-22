@@ -1,4 +1,5 @@
-﻿using System;
+using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -219,6 +220,38 @@ namespace SysDeck
                 if (args.Length > 1 && (!int.TryParse(args[1], out seconds) || seconds < 1 || seconds > 120))
                     seconds = 8;
                 RunFpsProbe(seconds);
+                return;
+            }
+
+            // 帧率这块的三条诊断：dump 看真实事件、fpstest 验算法、fpsparity 和 RTSS 对拍
+            if (args.Length > 1 && args[0] == "--fpsdump")
+            {
+                if (!RequireTempDir(args[1])) return;
+                var seconds = 30;
+                if (args.Length > 2 && (!int.TryParse(args[2], out seconds) || seconds < 5 || seconds > 600))
+                    seconds = 30;
+                // 第三个参数写 noflush：关掉主动 Flush，用来对照"默认 1 秒缓冲"的投递延迟
+                if (args.Length > 3 && string.Equals(args[3], "noflush", StringComparison.OrdinalIgnoreCase))
+                    Core.EtwFps.FlushEveryMs = 0;
+                Environment.Exit(RunIsolated("fpsdump", args[1], dir => RunFpsDump(dir, seconds)));
+                return;
+            }
+            if (args.Length > 1 && args[0] == "--fpstest")
+            {
+                if (!RequireTempDir(args[1])) return;
+                Environment.Exit(RunIsolated("fpstest", args[1], RunFpsTest));
+                return;
+            }
+            if (args.Length > 1 && args[0] == "--fpsparity")
+            {
+                if (!RequireTempDir(args[1])) return;
+                var seconds = 60;
+                if (args.Length > 2 && (!int.TryParse(args[2], out seconds) || seconds < 10 || seconds > 600))
+                    seconds = 60;
+                // 第三个参数可以钉死要对比的进程号：测试时前台可能被别的窗口抢走
+                var target = 0;
+                if (args.Length > 3) int.TryParse(args[3], out target);
+                Environment.Exit(RunIsolated("fpsparity", args[1], dir => RunFpsParity(dir, seconds, target)));
                 return;
             }
 
@@ -3893,6 +3926,10 @@ namespace SysDeck
         /// </summary>
         private static bool AcquireTestLocks(string mode)
         {
+            // 帧率这三条只做测量：不建窗口、不动鼠标、不改设置，主程序开着也能跑，
+            // 不然每次对拍都得把用户正在用的长条关掉，测完再启回来。
+            var readOnly = mode == "fpstest" || mode == "fpsdump" || mode == "fpsparity";
+
             var self = Process.GetCurrentProcess();
             Process[] others;
             try
@@ -3905,7 +3942,7 @@ namespace SysDeck
                 others = new Process[0];
             }
 
-            if (others.Length > 0)
+            if (others.Length > 0 && !readOnly)
             {
                 var pids = string.Join("/", others.Select(p => p.Id.ToString()).ToArray());
                 SafeWrite(Path.Combine(Path.GetTempPath(), "sysdeck-test-reject.log"),
@@ -4096,6 +4133,332 @@ namespace SysDeck
             var path = Path.Combine(Path.GetTempPath(), "sysdeck_fpsprobe.txt");
             File.WriteAllText(path, log.ToString());
             Console.WriteLine(path);
+        }
+
+        /// <summary>
+        /// 帧率诊断：把每一条被认成"游戏交了一帧"的 ETW 事件落 CSV，外加逐秒读数和事件直方图。
+        /// 用途是回答"为什么我们比小飞机少数帧"——看直方图里到底有哪些 Present 事件在发、
+        /// 有没有丢事件。跑法：开命令，切到游戏，回头再看文件。
+        /// </summary>
+        private static int RunFpsDump(string directory, int seconds)
+        {
+            Directory.CreateDirectory(directory);
+            var log = new TestLog();
+
+            var events = new System.Text.StringBuilder();
+            events.AppendLine("ts_ms,pid,event_id,name,swapchain");
+
+            using var fps = new Core.EtwFps { CountSelf = true };
+            fps.Raw = r =>
+            {
+                lock (events)
+                {
+                    if (events.Length < 8 * 1024 * 1024)   // 240fps × 10 分钟也就 15 万行，够了
+                        events.AppendLine($"{r.TsMs:0.000},{r.Pid},{r.EventId},{r.Name},{r.SwapChain}");
+                }
+            };
+
+            var sec = new System.Text.StringBuilder();
+            sec.AppendLine("sec,fg_pid,fg_name,our_fps,etw_ready,lag_ms,lag_max_ms");
+            for (var i = 1; i <= seconds; i++)
+            {
+                // 一秒里按 100ms 采 10 次（和长条 100ms 的刷新节奏一致），延迟取均值/峰值
+                double lagSum = 0;
+                var lagN = 0;
+                double lagMax = -1;
+                for (var k = 0; k < 10; k++)
+                {
+                    Thread.Sleep(100);
+                    var l = fps.LagMs;
+                    if (l >= 0) { lagSum += l; lagMax = Math.Max(lagMax, l); lagN++; }
+                }
+
+                var pid = Core.FpsMonitor.ForegroundPid();
+                var name = "?";
+                try { if (pid > 0) name = System.Diagnostics.Process.GetProcessById(pid).ProcessName; } catch { }
+                var has = fps.TryGetFps(pid, out var v);
+                var lagAvg = lagN > 0 ? lagSum / lagN : -1;
+                sec.AppendLine($"{i},{pid},{name},{(has ? v.ToString() : string.Empty)},{(fps.Ready ? 1 : 0)},{lagAvg:0},{lagMax:0}");
+            }
+
+            File.WriteAllText(Path.Combine(directory, "fpsdump-events.csv"), events.ToString(), new System.Text.UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(directory, "fpsdump-second.csv"), sec.ToString(), new System.Text.UTF8Encoding(false));
+
+            log.Info($"跑 {seconds}s，ETW={fps.Diag}，丢事件={(fps.Unreliable ? fps.EventsLost + " 条（读数会偏小）" : "0")}");
+            log.Info("事件直方图（任务/操作 #id → 条数）：");
+            var hist = fps.HistogramText();
+            log.Info(hist.Length == 0 ? "    （一条 Present 都没收到：管理员权限？这段时间没人提交帧？）" : hist.TrimEnd());
+
+            return Finish(log, directory, "fpsdump.log");
+        }
+
+        /// <summary>
+        /// 帧率算法自检：直接喂人造时间戳给 FrameWindow，验证整数读数和去重。
+        /// 不依赖游戏、不依赖 ETW，所以能进常规回归。
+        /// </summary>
+        private static int RunFpsTest(string directory)
+        {
+            Directory.CreateDirectory(directory);
+            var log = new TestLog();
+
+            // 1) 稳节奏：读数应当等于设定值（允许 1 帧取整误差）
+            foreach (var rate in new[] { 30.0, 59.94, 60.0, 120.0, 144.0, 240.0, 360.0 })
+            {
+                var w = new Core.FrameWindow(1000);
+                var step = 1000.0 / rate;
+                var fps = -1;
+                for (var t = 0.0; t <= 3000; t += step) w.Add(7, 0x1000, t, out fps);
+
+                var want = (int)Math.Round(rate);
+                log.Check($"稳节奏 {rate:0.##}fps → 读数 {fps}", Math.Abs(fps - want) <= 1, $"读数={fps} 期望={want}");
+            }
+
+            // 2) 抖动：每帧 ±0.35ms 随机偏移，读数仍应稳定（手抖/调度抖动不该把数甩出去）
+            {
+                var w = new Core.FrameWindow(1000);
+                var rnd = new Random(20261222);
+                var fps = -1;
+                for (var i = 0; i <= 400; i++) w.Add(9, 0x2000, i * 1000.0 / 144 + (rnd.NextDouble() - 0.5) * 0.7, out fps);
+                log.Check("144fps + 抖动 → 读数 144", Math.Abs(fps - 144) <= 1, $"读数={fps}");
+            }
+
+            // 3) 去重：同一交换链 0.4ms 内的第二条事件（Present 与 MPO 各发一条）只算一帧
+            {
+                var w = new Core.FrameWindow(1000);
+                for (var i = 0; i < 30; i++) w.Add(11, 0x3000, i * 16.6667, out _);
+                var before = w.FramesOf(11);
+                w.Add(11, 0x3000, 29 * 16.6667 + 0.15, out _);
+                log.Check("同交换链 0.15ms 内重复事件被吞掉", w.FramesOf(11) == before, $"之前={before} 之后={w.FramesOf(11)}");
+
+                w.Add(11, 0x3001, 29 * 16.6667 + 4.0, out _);
+                log.Check("换一条交换链 4ms 后 算新帧", w.FramesOf(11) == before + 1, $"现在={w.FramesOf(11)}");
+            }
+
+            // 4) 冷启动：不足 3 帧时不该给数（否则刚切到游戏会闪一个假值）
+            {
+                var w = new Core.FrameWindow(1000);
+                w.Add(13, 0x4000, 0, out _);
+                w.Add(13, 0x4000, 16.7, out _);
+                log.Check("只有 2 帧时不给数", !w.TryGet(13, 20, out _), $"帧数={w.FramesOf(13)}");
+            }
+
+            // 5) 过期：3 秒没再出帧就当没数（切走窗口后不该留旧值）
+            {
+                var w = new Core.FrameWindow(1000);
+                for (var i = 0; i < 60; i++) w.Add(15, 0x5000, i * 16.6667, out _);
+                log.Check("3.2 秒后再读 → 当成没数", !w.TryGet(15, 59 * 16.6667 + 3200, out _));
+            }
+
+            // 6) 多进程互不串味（两个进程都喂到同一时刻，别让先停的那个被当成过期）
+            {
+                var w = new Core.FrameWindow(1000);
+                for (var t = 0.0; t <= 5000; t += 1000.0 / 60) w.Add(21, 0x6000, t, out _);
+                for (var t = 0.0; t <= 5000; t += 1000.0 / 240) w.Add(22, 0x6001, t, out _);
+
+                w.TryGet(21, 5000, out var a);
+                w.TryGet(22, 5000, out var b);
+                log.Check("两个进程各算各的（60 / 240）", Math.Abs(a - 60) <= 1 && Math.Abs(b - 240) <= 1, $"a={a} b={b}");
+            }
+
+            // 7) 帧率断崖：从 144 掉到 60，滑窗一秒内应当读到中间值，不会被旧帧拖住
+            {
+                var w = new Core.FrameWindow(1000);
+                var fps = -1;
+                for (var i = 0; i < 300; i++) w.Add(31, 0x7000, i * 1000.0 / 144, out fps);
+                var high = fps;
+                for (var i = 0; i < 120; i++) w.Add(31, 0x7000, 300 * 1000.0 / 144 + i * 1000.0 / 60, out fps);
+                log.Check("144 掉到 60 后读数跟着掉", high >= 143 && fps <= 90, $"掉之前={high} 掉之后={fps}");
+            }
+
+            // 8) 成对事件但交换链句柄不同（payload 探错就是这个后果）：读数不该翻倍
+            {
+                var w = new Core.FrameWindow(1000);
+                var fps = -1;
+                for (var i = 0; i < 400; i++)
+                {
+                    var t = i * 1000.0 / 165;
+                    w.Add(41, 0x8000, t, out fps);          // IDXGISwapChain_Present，带一个句柄
+                    w.Add(41, 0x1234, t + 0.02, out fps);   // Present#42，句柄取值完全不同
+                }
+                log.Check("同帧两条事件句柄不同 → 仍读 165（不翻倍成 331）", Math.Abs(fps - 165) <= 1, $"读数={fps}");
+            }
+
+            // 9) 真两帧挨得近（高刷）不该被误吞：600fps 时帧间隔 1.67ms，阈值跟得上
+            {
+                var w = new Core.FrameWindow(1000);
+                var fps = -1;
+                for (var i = 0; i < 1200; i++) w.Add(43, 0x9000, i * 1000.0 / 600, out fps);
+                log.Check("600fps 的相邻帧不被误判成重复", Math.Abs(fps - 600) <= 2, $"读数={fps}");
+            }
+
+            // 10) 整秒结算：上屏走的是 RTSS 那套"这一秒交了多少帧"，满一秒翻一次牌
+            {
+                var w = new Core.FrameWindow(1000);
+                for (var i = 0; i <= 500; i++) w.Add(51, 0xA000, i * 1000.0 / 165, out _);
+                w.TryGet(51, 500 * 1000.0 / 165, out var fps);
+                log.Check("整秒结算 165fps → 165", Math.Abs(fps - 165) <= 1, $"读数={fps}");
+            }
+
+            // 11) 掉帧后一秒内就翻到新值，不再像滑窗那样慢慢漂
+            {
+                var w = new Core.FrameWindow(1000);
+                var t = 0.0;
+                for (var i = 0; i < 300; i++, t += 1000.0 / 144) w.Add(53, 0xB000, t, out _);
+                for (var i = 0; i < 300; i++, t += 1000.0 / 60) w.Add(53, 0xB000, t, out _);
+                w.TryGet(53, t, out var fps);
+                log.Check("144 掉到 60 一秒后读数就是 60", Math.Abs(fps - 60) <= 1, $"读数={fps}");
+            }
+
+            // 12) 卡顿两秒再恢复：不能把停顿算进这一秒，否则会结算出一个离谱低值
+            {
+                var w = new Core.FrameWindow(1000);
+                var t = 0.0;
+                for (var i = 0; i < 200; i++, t += 1000.0 / 165) w.Add(55, 0xC000, t, out _);
+                t += 2500;                                    // 卡住 2.5 秒
+                for (var i = 0; i < 400; i++, t += 1000.0 / 165) w.Add(55, 0xC000, t, out _);
+                w.TryGet(55, t, out var fps);
+                log.Check("卡顿 2.5 秒后恢复 → 仍是 165 附近", Math.Abs(fps - 165) <= 2, $"读数={fps}");
+            }
+
+            // 13) 超过一千帧不再被截到 1000：高刷新/低画质游戏真能上千
+            {
+                var w = new Core.FrameWindow(1000);
+                var fps = -1;
+                for (var i = 0; i <= 4000; i++) w.Add(57, 0xD000, i * 1000.0 / 1600, out fps);
+                w.TryGet(57, 4000 * 1000.0 / 1600, out var step);
+                log.Check("1600fps → 读 1600（不再截成 1000）", Math.Abs(step - 1600) <= 2 && fps >= 1590, $"结算={step} 滑窗={fps}");
+            }
+
+            // 14) 3000fps 时成对事件仍要被吞掉，相邻帧不能被误合
+            {
+                var w = new Core.FrameWindow(1000);
+                var fps = -1;
+                for (var i = 0; i < 6000; i++)
+                {
+                    var t = i * 1000.0 / 3000;
+                    w.Add(59, 0xE000, t, out fps);
+                    w.Add(59, 0xE001, t + 0.02, out fps);
+                }
+                log.Check("3000fps 成对事件合并后仍是 3000", Math.Abs(fps - 3000) <= 3, $"读数={fps}");
+            }
+
+            // 15) 空 1.2 秒再恢复：这种"卡一下就回来"最容易结算出一个 1 帧的假值
+            {
+                var w = new Core.FrameWindow(1000);
+                var t = 0.0;
+                for (var i = 0; i < 200; i++, t += 1000.0 / 165) w.Add(61, 0xF000, t, out _);
+                t += 1200;                                    // 加载卡了 1.2 秒
+                for (var i = 0; i < 400; i++, t += 1000.0 / 165) w.Add(61, 0xF000, t, out _);
+                w.TryGet(61, t, out var fps);
+                log.Check("空 1.2 秒后恢复 → 不显示 1 帧的假值", Math.Abs(fps - 165) <= 2, $"读数={fps}");
+            }
+
+            // 16) 一直静止（只交过两帧）不该给数
+            {
+                var w = new Core.FrameWindow(1000);
+                w.Add(63, 0x11000, 0, out _);
+                w.Add(63, 0x11000, 5, out _);
+                var got = w.TryGet(63, 5, out var fps);
+                log.Check("只交两帧 → 不给数", !got || fps < 0, $"got={got} 读数={fps}");
+            }
+
+            log.Info("算法说明：帧率 = (窗口内帧数-1)×1000/跨度，跨度取首末帧时间戳，不用墙钟。");
+            return Finish(log, directory, "fpstest.log");
+        }
+
+        /// <summary>
+        /// 和 RTSS（小飞机）对拍：同一段时间里，我们每秒读一次整数帧率，RTSS 共享内存也读一次，
+        /// 统计"差 0 的比例"和"|差| ≤ 1 的比例"。需要前台有一个正在出帧的程序，且 RTSS 在跑。
+        /// </summary>
+        private static int RunFpsParity(string directory, int seconds, int targetPid)
+        {
+            Directory.CreateDirectory(directory);
+            var log = new TestLog();
+
+            // 用独立的 ETW 会话名，这样用户正在跑的 SysDeck 不用关，两边互不抢会话
+            Core.EtwFps.SessionName = "SysDeckFpsParity";
+
+            using var monitor = new Core.FpsMonitor();
+            if (targetPid > 0) monitor.PinPid = targetPid;
+            for (var i = 0; i < 40 && !monitor.Etw.Ready; i++) Thread.Sleep(100);
+
+            // 会话刚起来时窗口还没攒满，前一两秒两边都在"热身"，拿来对拍只会冤枉自己
+            Thread.Sleep(2000);
+            var csv = new System.Text.StringBuilder();
+            csv.AppendLine("sec,fg_pid,fg_name,our_fps,rtss_fps,diff");
+            var diffs = new List<int>();
+            var ourList = new List<double>();
+            var rtssList = new List<double>();
+            var ours = 0;
+            var theirs = 0;
+
+            for (var i = 1; i <= seconds; i++)
+            {
+                Thread.Sleep(1000);
+                var pid = targetPid > 0 ? targetPid : Core.FpsMonitor.ForegroundPid();
+                monitor.Refresh();
+
+                var name = "?";
+                try { if (pid > 0) name = System.Diagnostics.Process.GetProcessById(pid).ProcessName; } catch { }
+
+                var ourFps = monitor.Etw.TryGetFps(pid, out var a) ? a : -1;
+                var rtssFps = monitor.RtssPidRaw == pid && monitor.RtssFpsRaw > 0 ? monitor.RtssFpsRaw : -1;
+                if (ourFps > 0) ours++;
+                if (rtssFps > 0) theirs++;
+                if (ourFps > 0 && rtssFps > 0)
+                {
+                    diffs.Add(ourFps - rtssFps);
+                    ourList.Add(ourFps);
+                    rtssList.Add(rtssFps);
+                }
+
+                csv.AppendLine($"{i},{pid},{name},{(ourFps > 0 ? ourFps.ToString() : string.Empty)}," +
+                               $"{(rtssFps > 0 ? rtssFps.ToString() : string.Empty)}," +
+                               $"{(ourFps > 0 && rtssFps > 0 ? (ourFps - rtssFps).ToString() : string.Empty)}");
+            }
+
+            File.WriteAllText(Path.Combine(directory, "fpsparity.csv"), csv.ToString(), new System.Text.UTF8Encoding(false));
+
+            log.Info($"跑 {seconds}s：我们有数 {ours} 秒，RTSS 有数 {theirs} 秒，ETW={monitor.Etw.Diag}，" +
+                     $"丢事件={(monitor.Etw.Unreliable ? monitor.Etw.EventsLost + " 条" : "0")}");
+
+            if (diffs.Count < 10)
+            {
+                log.Info("样本不足 10 秒，无法下结论。检查：RTSS 在跑吗？前台是不是有个真在出帧的程序（游戏/视频/动态壁纸）？");
+                return Finish(log, directory, "fpsparity.log");
+            }
+
+            diffs.Sort();
+            var median = diffs[diffs.Count / 2];
+            var within1 = diffs.Count(d => Math.Abs(d) <= 1);
+            var within2 = diffs.Count(d => Math.Abs(d) <= 2);
+            var within5 = diffs.Count(d => Math.Abs(d) <= 5);
+            var exact = diffs.Count(d => d == 0);
+            var pct1 = within1 * 100.0 / diffs.Count;
+            var pct2 = within2 * 100.0 / diffs.Count;
+            var pct5 = within5 * 100.0 / diffs.Count;
+            var pct0 = exact * 100.0 / diffs.Count;
+            var meanAbs = diffs.Average(d => Math.Abs(d));
+            var meanOurs = ourList.Average();
+            var meanRtss = rtssList.Average();
+            var meanGap = Math.Abs(meanOurs - meanRtss);
+
+            // 真正的判据是"长期均值对不对得上"：两个不是同一相位的 1 秒窗口，在帧率有波动的场景里
+            // 逐秒本来就差几个数（RTSS 自己也一秒内从 151 跳到 165，无锁 700 帧的游戏一秒能晃 ±5%）。
+            // 逐秒用 90 分位 + 帧率 5% 的容差：翻倍/少一半这种硬伤一定过不了，正常噪声过得去。
+            var perSecTol = Math.Max(5.0, meanRtss * 0.05);
+            var absDiffs = diffs.Select(d => Math.Abs(d)).OrderBy(d => d).ToList();
+            var p90 = absDiffs[(int)Math.Floor((absDiffs.Count - 1) * 0.9)];
+            log.Check("对拍样本 ≥10 秒", diffs.Count >= 10, $"样本={diffs.Count}");
+            var meanTol = Math.Max(0.5, meanRtss * 0.01);
+            log.Check("中位差 |≤1|", Math.Abs(median) <= 1, $"中位差={median}");
+            log.Check($"本机均值 与 RTSS 均值 相差 ≤{meanTol:0.##}（帧率的 1%）", meanGap <= meanTol, $"我们={meanOurs:0.00} RTSS={meanRtss:0.00} 差={meanGap:0.00}");
+            log.Check($"逐秒 |差| 的 90 分位 ≤{perSecTol:0.#}（帧率的 5%，下限 5）", p90 <= perSecTol, $"90分位={p90}（平均 |差|={meanAbs:0.00}）");
+            log.Info($"逐秒完全一致 {exact}/{diffs.Count}（{pct0:0.0}%），差≤1 {within1}/{diffs.Count}（{pct1:0.0}%），" +
+                     $"差≤2 {within2}/{diffs.Count}（{pct2:0.0}%），" +
+                     $"最大 |差|={Math.Max(Math.Abs(diffs[0]), Math.Abs(diffs[diffs.Count - 1]))}");
+
+            return Finish(log, directory, "fpsparity.log");
         }
 
         private static void RunZoomTest(string directory)

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -108,6 +108,10 @@ namespace SysDeck.UI{
          private volatile bool _captureHold;
          private int _captureBusy;
          private System.Windows.Forms.Timer? _captureWatch;
+         /// <summary>帧率单独高频刷（250ms）。小飞机 OSD 几百毫秒就换一次数，我们一秒才换一次，
+        /// 同样准也会被看成"反应慢"。这里只做一次字典查表 + 变值才重绘，开销可以忽略。</summary>
+         private System.Windows.Forms.Timer? _fpsTimer;
+         private int _lastFpsShown = int.MinValue;
          private const int VkLeftButton = 0x01;
          private const int VkRightButton = 0x02;
          [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vk);
@@ -166,6 +170,11 @@ namespace SysDeck.UI{
             ;
              _captureWatch.Tick += (_, _) => Core.Probe.Run("CaptureOverlay", CheckCaptureOverlay);
              _captureWatch.Start();
+             _fpsTimer = new System.Windows.Forms.Timer {
+                 Interval = 100 
+            }
+            ;
+             _fpsTimer.Tick += (_, _) => Core.Probe.Run("Fast/FpsTick", FpsTick);
              Load += (_, _) => {
                  _scaleBase = Math.Max(DeviceDpi, Num.WindowDpi(Handle)) / 96f;
                  RestorePosition();
@@ -181,6 +190,7 @@ namespace SysDeck.UI{
                  // 从球展开后点到别处能收回去                
                 _timer.Start();
                  _warmTimer.Start();
+                 _fpsTimer?.Start();
                  // 盯一下 UI 线程自己的空档：启动/退出时"鼠标卡"到底是整机卡，还是我们界面自己被堵住
                  Core.StallWatch.TrackUi();
                  // 驱动 / 网卡的重活从这一拍起交给后台读数线程
@@ -952,6 +962,17 @@ namespace SysDeck.UI{
         }
 
          /// <summary>把小长条要显示的几段文字推过去，只跟设置里的勾选项走。</summary>
+         /// <summary>
+         /// 250ms 刷一次帧率，数值变了才重画长条。
+         /// 目的只有一个：读数变的那一下能马上上屏，而不是等下一个整秒采样把人看着急。
+         /// </summary>
+         private void FpsTick() {
+             _fps.Refresh();
+             if (_fps.Fps == _lastFpsShown) return;
+             _lastFpsShown = _fps.Fps;
+             RefreshMiniItems();
+             
+        }
          private void RefreshMiniItems() {
              if (_mini is not {
                  IsDisposed: false 
@@ -1034,7 +1055,7 @@ namespace SysDeck.UI{
             }
              if (_settings.ShowFps) {
                  items.Add(_fps.Fps >= 0 ? $"FPS {_fps.Fps}" : "FPS --");
-                 max.Add("FPS 888");
+                 max.Add("FPS 8888");   // 高帧游戏会到四位数，模板按四位留宽，长条才不会跳宽
                  PushNoTemp(ext, extMax);
                  
             }

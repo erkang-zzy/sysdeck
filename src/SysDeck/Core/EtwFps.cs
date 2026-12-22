@@ -1,5 +1,4 @@
-﻿using System;
-using System.Collections.Concurrent;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
@@ -9,40 +8,341 @@ using Microsoft.Diagnostics.Tracing.Session;
 
 namespace SysDeck.Core
 {
+    /// <summary>一条被我们认成"游戏提交了一帧"的事件，dump 模式用来落 CSV。</summary>
+    public readonly struct PresentRecord
+    {
+        public PresentRecord(double tsMs, int pid, int eventId, string name, long swapChain)
+        {
+            TsMs = tsMs;
+            Pid = pid;
+            EventId = eventId;
+            Name = name;
+            SwapChain = swapChain;
+        }
+
+        public double TsMs { get; }
+        public int Pid { get; }
+        public int EventId { get; }
+        public string Name { get; }
+        public long SwapChain { get; }
+    }
+
     /// <summary>
-    /// 用系统自带的 ETW 事件数帧：订阅 DXGI 提供程序的 Present 事件（id 42），
-    /// 按进程号累加，每秒换算出这个进程自己的帧率。相当于内置一个迷你 PresentMon。
-    /// 不注入游戏、不碰反作弊，独占全屏的 Present 也走同一条路，所以游戏开起来就自动有数。
+    /// 把逐帧时间戳折成整数帧率（最近 1 秒滑窗），和 ETW 完全解耦，
+    /// 所以 --fpstest 可以直接喂人造时间戳验证算法，不用真的跑游戏。
+    ///
+    /// 帧率 = (窗口内帧数 - 1) * 1000 / (末帧 - 首帧)。
+    /// 用 n-1 而不是 n：n 个时间点之间有 n-1 个间隔，用 n 会系统性偏高。
+    /// </summary>
+    internal sealed class FrameWindow
+    {
+        private sealed class Pid
+        {
+            public readonly Queue<double> Ts = new();
+            public double Last;
+            public double UpdatedAt = double.MinValue;
+            public int Fps = -1;
+
+            /// <summary>最近 8 个"已算作帧"的间隔，用来推断这对重复事件能差多远。</summary>
+            public readonly double[] Intervals = new double[8];
+            public int IntervalCount;
+            public int IntervalAt;
+
+            /// <summary>算中位数用的临时数组，避免每帧 new 一个（1773fps 时每秒就是 1773 次分配）。</summary>
+            public readonly double[] Scratch = new double[8];
+
+            /// <summary>当前这一"秒"从哪开始、已经收了多少帧（和 RTSS 一样按不重叠的整秒结算）。</summary>
+            public double BucketStart = double.MinValue;
+            public int BucketCount;
+            public int StepFps = -1;
+        }
+
+        private readonly Dictionary<int, Pid> _pids = new();
+        private readonly double _windowMs;
+
+        /// <summary>
+        /// 按 PID 记账的字典会被三个线程碰：ETW 回调（Add）、采样线程（Prune）、
+        /// UI 线程（TryGet/Top）。以前谁都不加锁——Prune 删条目时 UI 正在枚举，
+        /// 轻则抛 InvalidOperationException（表现为长条偶尔不刷新），重则把字典搞坏。
+        /// 每帧抢一次无竞争的锁只要几十纳秒，比修这个 bug 便宜。
+        /// </summary>
+        private readonly object _gate = new();
+
+        public FrameWindow(double windowMs = 1000) => _windowMs = windowMs;
+
+        /// <summary>
+        /// 记一帧。返回 false 表示这条当重复事件吞掉了。
+        ///
+        /// 重复从哪来：同一次 Present 调用，DXGI 会发两条 Start（IDXGISwapChain_Present#178 与
+        /// Present#42），两条的时间戳几乎一样（实测 0.000ms）。这里只按"同一个进程里两条事件挨得太近"
+        /// 判断，不再看交换链句柄——payload 字段名跟着事件版本变，探错一次就会把成对的重复事件
+        /// 判成两帧，读数直接翻倍（165 变 331）。时间戳是每条事件自带的，不会探错。
+        ///
+        /// "太近"的阈值跟着当前节奏走：取最近几个真实帧间隔的中位数 × 0.3，夹在 0.1~3ms 之间。
+        /// 165fps（6ms 一帧）时阈值约 1.8ms，成对事件 0.000ms 稳吞；真上千帧也还有 0.1ms 兜着（够到 1 万帧）。
+        /// </summary>
+        public bool Add(int pid, long swapChain, double tsMs, out int fps)
+        {
+            lock (_gate)
+            {
+                return AddCore(pid, tsMs, out fps);
+            }
+        }
+
+        /// <summary>真正的记账（调用方已持锁）。swapChain 参数只为兼容自检调用保留，判断不再看它。</summary>
+        private bool AddCore(int pid, double tsMs, out int fps)
+        {
+            if (!_pids.TryGetValue(pid, out var p))
+            {
+                p = new Pid();
+                _pids[pid] = p;
+            }
+
+            if (p.Ts.Count > 0)
+            {
+                var gap = tsMs - p.Last;
+                if (gap < DedupeGap(p))
+                {
+                    fps = p.Fps;
+                    return false;
+                }
+
+                p.Intervals[p.IntervalAt] = gap;
+                p.IntervalAt = (p.IntervalAt + 1) % p.Intervals.Length;
+                if (p.IntervalCount < p.Intervals.Length) p.IntervalCount++;
+            }
+
+            p.Last = tsMs;
+            p.Ts.Enqueue(tsMs);
+            while (p.Ts.Count > 0 && p.Ts.Peek() < tsMs - _windowMs) p.Ts.Dequeue();
+
+            // 秒结算：小飞机（RTSS）报的"帧率"就是这一整秒里交了多少帧，满一秒翻一次牌。
+            // 之前这里只有滑窗平均，数值像水面一样慢慢漂，观感上就"比小飞机迟钝"。
+            // 现在两套都算：滑窗留给对拍/健壮性，上屏优先用这一整秒的结算值。
+            //
+            // 卡顿/加载导致中间空了一阵时不能接着上一秒的桶算，否则跨度被拉长、
+            // 结算出来会是一个离谱的低值（空 1.2 秒只交 2 帧 → 显示 1）；这种情况直接从这一帧重新开桶。
+            // 阈值别写死 2 秒：正常结算发生在 1000~1006ms，1.15 倍就足够把"真卡过"和"刚满一秒"分开。
+            if (p.BucketStart == double.MinValue || tsMs - p.BucketStart >= _windowMs * 1.15)
+            {
+                p.BucketStart = tsMs;
+                p.BucketCount = 1;
+            }
+            else
+            {
+                p.BucketCount++;
+                if (tsMs - p.BucketStart >= _windowMs)
+                {
+                    p.StepFps = Settle(p.BucketStart, tsMs, p.BucketCount);
+                    p.BucketStart = tsMs;
+                    p.BucketCount = 1;
+                }
+            }
+
+            p.Fps = Compute(p.Ts, tsMs);
+            p.UpdatedAt = tsMs;
+            fps = p.Fps;
+            return true;
+        }
+
+        /// <summary>把一整秒（首帧到结算帧）折成整数帧率；只交过一帧就不给数。</summary>
+        private static int Settle(double start, double end, int count)
+        {
+            var span = end - start;
+            if (span <= 0 || count < 2) return -1;
+            var fps = (int)Math.Round((count - 1) * 1000.0 / span);
+            if (fps < 1) return -1;
+            return fps > EtwFps.MaxFps ? EtwFps.MaxFps : fps;
+        }
+
+        /// <summary>成对重复事件的容忍间隔：0.3 × 中位帧间隔，夹在 0.1~3ms。</summary>
+        private static double DedupeGap(Pid p)
+        {
+            if (p.IntervalCount < 4) return EtwFps.DedupeMs;
+
+            // 最多 8 个数，插排比 Array.Sort 还快，而且不分配
+            var buf = p.Scratch;
+            var n = p.IntervalCount;
+            Array.Copy(p.Intervals, buf, n);
+            for (var i = 1; i < n; i++)
+            {
+                var v = buf[i];
+                var j = i - 1;
+                while (j >= 0 && buf[j] > v) { buf[j + 1] = buf[j]; j--; }
+                buf[j + 1] = v;
+            }
+
+            var gap = buf[n / 2] * 0.3;
+            if (gap < EtwFps.DedupeMs) gap = EtwFps.DedupeMs;
+            return gap > 3.0 ? 3.0 : gap;
+        }
+
+        /// <summary>滑窗读数（调用方已持锁）。last 是刚记下的这一帧时间戳。</summary>
+        private int Compute(Queue<double> ts, double last)
+        {
+            var n = ts.Count;
+            if (n < 3) return -1;                       // 刚起来还不够一帧率，宁可显示 --
+
+            // 以前这里 ts.ToArray() 再取首末：每帧都复制整个窗口（1773fps、窗口 1773 个 double，
+            // 一秒就是二十多 MB 垃圾）。队列头就是最老的一帧，直接 Peek 拿，零分配。
+            var span = last - ts.Peek();
+
+            // 窗口还没攒满（刚开游戏 / 会话刚重连）时，拿几百毫秒的片段折算帧率会跳得很厉害，
+            // 和小飞机对拍时最容易在这几百毫秒里差好几个数。宁可不给数，等窗口过 0.95 秒再说
+            // ——这样第一次亮出来的数就已经是"完整一秒"的平均值，不会先闪一个很低的假数。
+            if (span < 950) return -1;
+
+            var fps = (int)Math.Round((n - 1) * 1000.0 / span);
+            if (fps < 1) return -1;
+            return fps > EtwFps.MaxFps ? EtwFps.MaxFps : fps;             // 上限兜一下，防异常事件把数吹上天
+        }
+
+        public bool TryGet(int pid, double nowMs, out int fps)
+        {
+            lock (_gate)
+            {
+                fps = -1;
+                if (pid <= 0) return false;
+                if (!_pids.TryGetValue(pid, out var p)) return false;
+                if (nowMs - p.UpdatedAt > EtwFps.FreshMs) return false;
+
+                // 有整秒结算值就用它（和小飞机同一个口径、同一档反应速度）；刚起头还没满一秒时
+                // 先用滑窗值顶一下，免得切换窗口后要多等半秒才出数。
+                if (p.StepFps >= 1)
+                {
+                    fps = p.StepFps;
+                    return true;
+                }
+
+                if (p.Fps < 1) return false;
+
+                fps = p.Fps;
+                return true;
+            }
+        }
+
+        public List<KeyValuePair<int, int>> Top(double nowMs, int count)
+        {
+            var list = new List<KeyValuePair<int, int>>();
+            lock (_gate)
+            {
+                foreach (var kv in _pids)
+                {
+                    if (nowMs - kv.Value.UpdatedAt > EtwFps.FreshMs) continue;
+                    if (kv.Value.Fps < 1) continue;
+                    list.Add(new KeyValuePair<int, int>(kv.Key, kv.Value.Fps));
+                }
+            }
+
+            list.Sort((a, b) => b.Value.CompareTo(a.Value));
+            if (list.Count > count) list.RemoveRange(count, list.Count - count);
+            return list;
+        }
+
+        /// <summary>把 15 秒没再出帧的 PID 删掉，否则按 PID 记账的字典只增不减。</summary>
+        public void Prune(double nowMs)
+        {
+            List<int>? dead = null;
+            lock (_gate)
+            {
+                foreach (var kv in _pids)
+                    if (nowMs - kv.Value.UpdatedAt > EtwFps.PruneMs) (dead ??= new List<int>()).Add(kv.Key);
+
+                if (dead == null) return;
+                foreach (var pid in dead) _pids.Remove(pid);
+            }
+        }
+
+        public void Clear()
+        {
+            lock (_gate) _pids.Clear();
+        }
+
+        public int Count
+        {
+            get { lock (_gate) return _pids.Count; }
+        }
+
+        /// <summary>自检用：这个 pid 窗口里还剩几帧（验证去重有没有生效）。</summary>
+        public int FramesOf(int pid)
+        {
+            lock (_gate) return _pids.TryGetValue(pid, out var p) ? p.Ts.Count : 0;
+        }
+    }
+
+    /// <summary>
+    /// 用系统自带的 ETW 事件数帧：订阅 DXGI 提供程序里所有 Present 族事件的 Start，
+    /// 按进程号收逐帧时间戳，再折成"最近一秒多少帧"。相当于内置一个迷你 PresentMon。
+    /// 不注入游戏、不碰反作弊，独占全屏的 Present 也走同一条路。
+    ///
+    /// 关键点和 MSI Afterburner / RTSS 是同一个位置：都是游戏调 Present 的那一刻，
+    /// 所以读数天然可比；反过来若换成内核呈现事件（帧真正上屏那一刻），会差一两帧。
+    ///
     /// 需要管理员权限（程序本来就是管理员启动），失败就顺手退回到别的方式。
     /// </summary>
     public sealed class EtwFps : IDisposable
     {
         private static readonly Guid DxgiProvider = new("ca11c036-0102-4a2d-a6ad-f03cfed5d3c9");
-        private const int PresentStartId = 42;
-        private const ulong PresentKeyword = 0x8000000000000002UL;
-        private const int FreshMs = 3000;
-        private const int PruneMs = 15000;   // 15 秒没再提交帧的 PID 直接从表里删掉
+        private const int PresentStartId = 42;          // Present_Start，任务名解析不出来时的兜底
+        private const int BufferMb = 32;
 
-        private readonly struct Rate
-        {
-            public Rate(int fps, int at)
-            {
-                Fps = fps;
-                At = at;
-            }
+        internal const double DedupeMs = 0.1;           // 成对重复事件的最小容忍间隔（0.1ms → 撑得住 1 万帧）
+        internal const int MaxFps = 5000;               // 只是防事件洪水把数吹上天，正常游戏够不着
+        internal const double FreshMs = 3000;
+        internal const int PruneMs = 15000;
 
-            public int Fps { get; }
-            public int At { get; }
-        }
+        /// <summary>
+        /// ETW 会话名。默认固定，保证同一台机器只有一个实例在数帧；
+        /// 对拍自检会临时改用别的名字，这样不必把用户正在跑的主程序关掉。
+        /// </summary>
+        internal static string SessionName = "SysDeckFps";
 
-        private readonly ConcurrentDictionary<int, int> _hits = new();
-        private readonly ConcurrentDictionary<int, Rate> _rates = new();
+        /// <summary>
+        /// 主动 Flush 的间隔。ETW 实时会话默认有个 1 秒的缓冲刷新定时器，
+        /// 事件在缓冲区里躺到刷新才送到我们手上——这就是"数对了但比小飞机慢半拍"的根。
+        /// 100ms 推一次，投递延迟压到百毫秒级。0 = 不主动刷（留给对拍做对照）。
+        /// </summary>
+        internal static int FlushEveryMs = 50;
+
+        private readonly FrameWindow _window = new(1000);
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
         private readonly Thread _thread;
-        private int _events;      // 本次会话收到的事件数，用来判断会话是不是"建起来了但没数据"
-
-        private TraceEventSession? _session;
+        private readonly object _histGate = new();
+        private readonly Dictionary<string, int> _hist = new();
+        private int _events;
+        private double _sessionStartMs;
         private volatile bool _stopping;
         private volatile bool _ready;
+
+        /// <summary>
+        /// 第几次会话。每重建一次 ETW 会话就 +1：采样/刷缓冲线程都是按会话起的，
+        /// 旧线程醒来时如果发现代号变了就自己退出——否则每次重连都会多留一个线程，
+        /// 跑一天下来就是一堆线程在同一个窗口上 Prune。
+        /// </summary>
+        private volatile int _gen;
+        private long _lostLast;
+        private long _lostTotal;
+        private double _lostAtMs = double.MinValue;
+        private double _lastEventMs = double.MinValue;
+        private double _lastFrameMs = double.MinValue;
+
+        /// <summary>直方图键的缓存：同一套事件名会连续来上千次，不必每帧拼字符串。</summary>
+        private string _histKey = string.Empty;
+        private string _histTask = string.Empty;
+        private string _histOp = string.Empty;
+        private int _histId = -1;
+        private bool _histKeyHit;
+
+        private TraceEventSession? _session;
+
+        private bool _payloadProbed;
+        private string? _swapField;
+
+        /// <summary>自检/诊断用：连自己进程的帧也算进来（正常运行要排除，自己窗体重绘不是游戏帧）。</summary>
+        public bool CountSelf { get; set; }
+
+        /// <summary>dump 模式挂上去，每条被认成帧的事件喂一行出来。</summary>
+        public Action<PresentRecord>? Raw { get; set; }
 
         public EtwFps()
         {
@@ -53,38 +353,59 @@ namespace SysDeck.Core
         /// <summary>自己的进程号，缓存起来——Present 事件每秒几十上百个，不能每次都开一个 Process。</summary>
         private static readonly int SelfPid = Process.GetCurrentProcess().Id;
 
-        /// <summary>ETW 会话是否已经跑起来。</summary>
         public bool Ready => _ready;
 
-        /// <summary>自检用：当前状态或失败原因。</summary>
+        /// <summary>会话活着、而且最近 3 秒确实在收事件（说明这台机器上有人在通过 DXGI 出帧）。</summary>
+        public bool Active => _ready && NowMs() - _lastEventMs < 3000;
+
+        /// <summary>
+        /// 最近一帧（Present 事件）离"现在"有多久，毫秒。这就是 ETW 把帧事件送到我们手上所花的延迟：
+        /// 数再准，事件晚到多久观众就晚看多久，所以这个值要盯着。
+        /// 只看帧事件——DXGI 还会发一堆资源类事件，用它们算会把这个数字美化得没有意义。
+        /// </summary>
+        public double LagMs
+        {
+            get
+            {
+                var last = _lastFrameMs;
+                return last == double.MinValue ? -1 : NowMs() - last;
+            }
+        }
+
+        /// <summary>ETW 会话是否已经跑起来 / 失败原因。</summary>
         public string Diag { get; private set; } = "启动中";
 
-        /// <summary>取某个进程最近一秒的帧率；超过 3 秒没更新就当没有。</summary>
-        public bool TryGetFps(int pid, out int fps)
-        {
-            fps = -1;
-            if (pid <= 0) return false;
-            if (!_rates.TryGetValue(pid, out var rate)) return false;
-            if (unchecked(Environment.TickCount - rate.At) > FreshMs) return false;
+        /// <summary>这次运行里 ETW 丢过事件没有。丢了就说明读数偏小，不能装作没事。</summary>
+        public bool Unreliable => Interlocked.Read(ref _lostTotal) > 0;
 
-            fps = rate.Fps;
-            return true;
-        }
+        public long EventsLost => Interlocked.Read(ref _lostTotal);
 
-        /// <summary>自检用：当前帧率最高的几个进程。</summary>
-        public List<KeyValuePair<int, int>> Top(int count)
+        /// <summary>
+        /// 最近两秒内丢过事件。丢事件的那几秒读数是偏小的，宁可这秒显示 --，
+        /// 也别把一个偏小的数当成"比小飞机准"报出去。
+        /// </summary>
+        public bool RecentlyLossy => NowMs() - _lostAtMs < 2000;
+
+        /// <summary>事件直方图（任务名/操作名 → 条数），dump 时用来确认到底有哪些 Present 事件在发。</summary>
+        public string HistogramText()
         {
-            var list = new List<KeyValuePair<int, int>>(_rates.Count);
-            foreach (var kv in _rates)
+            lock (_histGate)
             {
-                if (unchecked(Environment.TickCount - kv.Value.At) > FreshMs) continue;
-                list.Add(new KeyValuePair<int, int>(kv.Key, kv.Value.Fps));
+                var keys = new List<string>(_hist.Keys);
+                keys.Sort(StringComparer.Ordinal);
+                var sb = new System.Text.StringBuilder();
+                foreach (var k in keys) sb.Append(k).Append('\t').Append(_hist[k]).AppendLine();
+                return sb.ToString();
             }
-
-            list.Sort((a, b) => b.Value.CompareTo(a.Value));
-            if (list.Count > count) list.RemoveRange(count, list.Count - count);
-            return list;
         }
+
+        /// <summary>取某个进程最近一秒的帧率；超过 3 秒没更新就当没有。</summary>
+        public bool TryGetFps(int pid, out int fps) => _window.TryGet(pid, NowMs(), out fps);
+
+        /// <summary>当前帧率最高的几个进程。</summary>
+        public List<KeyValuePair<int, int>> Top(int count) => _window.Top(NowMs(), count);
+
+        private double NowMs() => _clock.Elapsed.TotalMilliseconds - _sessionStartMs;
 
         private void Run()
         {
@@ -99,20 +420,34 @@ namespace SysDeck.Core
                 {
                     StallWatch.Phase("启动·帧率会话");
                     // 会话名固定：同一台机器上只允许一个实例在数帧
-                    using var session = new TraceEventSession("SysDeckFps", null) { StopOnDispose = true };
+                    using var session = new TraceEventSession(SessionName, null) { StopOnDispose = true, BufferSizeMB = BufferMb };
                     _session = session;
-                    session.EnableProvider(DxgiProvider, TraceEventLevel.Verbose, PresentKeyword);
+
+                    // 关键字给 0 = 这个提供程序的全量事件：Present 与 PresentMultiplaneOverlay
+                    // 分属不同关键字，只挂 Present 那一个会漏掉 MPO/DirectFlip 的游戏（帧数偏低）。
+                    session.EnableProvider(DxgiProvider, TraceEventLevel.Verbose, 0);
 
                     var parser = new DynamicTraceEventParser(session.Source);
                     parser.All += OnEvent;
 
+                    _window.Clear();
+                    var gen = ++_gen;
+                    _sessionStartMs = _clock.Elapsed.TotalMilliseconds;
+                    _lastEventMs = double.MinValue;
+                    _lastFrameMs = double.MinValue;
                     _ready = true;
                     StallWatch.Phase("运行中");
                     Diag = "ETW 运行中";
                     Interlocked.Exchange(ref _events, 0);
 
-                    var sampler = new Thread(SampleLoop) { IsBackground = true, Name = "SysDeck.EtwFpsSample" };
+                    var sampler = new Thread(() => SampleLoop(gen)) { IsBackground = true, Name = "SysDeck.EtwFpsSample" };
                     sampler.Start();
+
+                    if (FlushEveryMs > 0)
+                    {
+                        var flusher = new Thread(() => FlushLoop(session, gen)) { IsBackground = true, Name = "SysDeck.EtwFpsFlush" };
+                        flusher.Start();
+                    }
 
                     session.Source.Process();   // 阻塞到会话结束
                     got = Volatile.Read(ref _events);
@@ -125,7 +460,7 @@ namespace SysDeck.Core
                 {
                     _ready = false;
                     _session = null;
-                    _hits.Clear();
+                    _window.Clear();
                 }
 
                 if (_stopping) break;
@@ -148,38 +483,123 @@ namespace SysDeck.Core
         private void OnEvent(TraceEvent data)
         {
             Interlocked.Increment(ref _events);
+            _lastEventMs = data.TimeStampRelativeMSec;
 
-            if ((int)data.ID != PresentStartId) return;
+            var task = data.TaskName ?? string.Empty;
+            var op = data.OpcodeName ?? string.Empty;
+
+            // 认帧有两条路：任务名里带 Present 的 Start（正常情况），
+            // 或者干脆是 Present_Start 这个 ID（提供程序清单没解析出来时任务名是空的，
+            // 以前这种事件只喂给 dump、不进窗口，结果就是某些机器上帧率永远是 --）。
+            var isFrame = (op == "Start" && task.IndexOf("Present", StringComparison.OrdinalIgnoreCase) >= 0)
+                          || (int)data.ID == PresentStartId;
+            if (!isFrame) return;
 
             var pid = data.ProcessID;
             if (pid <= 0) return;
-            if (pid == SelfPid) return;   // 自己窗体的重绘不算游戏帧
+            if (!CountSelf && pid == SelfPid) return;   // 自己窗体的重绘不算游戏帧
 
-            _hits.AddOrUpdate(pid, 1, (_, n) => n + 1);
+            _lastFrameMs = data.TimeStampRelativeMSec;  // 延迟只看"帧"事件，不被资源类事件带偏
+
+            if (Raw != null)
+            {
+                var swap0 = SwapChainOf(data);
+                Raw(new PresentRecord(data.TimeStampRelativeMSec, pid, (int)data.ID, task + "/" + op, swap0));
+            }
+
+            lock (_histGate)
+            {
+                // 同一套事件名每秒上千次，键串缓存下来，别每帧拼一个新的（1773fps = 每秒 1773 次分配）
+                if (!_histKeyHit || !string.Equals(task, _histTask, StringComparison.Ordinal) ||
+                    !string.Equals(op, _histOp, StringComparison.Ordinal) || (int)data.ID != _histId)
+                {
+                    _histTask = task;
+                    _histOp = op;
+                    _histId = (int)data.ID;
+                    _histKey = (task.Length == 0 ? "?" : task) + "/" + op + " #" + _histId;
+                    _histKeyHit = true;
+                }
+
+                _hist.TryGetValue(_histKey, out var n);
+                _hist[_histKey] = n + 1;
+            }
+
+            // swapChain 参数现在只给 dump 用，正常路径不必读 payload（省掉每帧一次字段查找）
+            _window.Add(pid, 0, data.TimeStampRelativeMSec, out _);
         }
 
-        private void SampleLoop()
+        /// <summary>
+        /// 这条事件带的是哪个交换链。字段名和事件版本相关，第一次看到事件时探一次，
+        /// 探不到就返回 0（退化成只按时间窗去重，不影响正常帧率）。
+        /// </summary>
+        private long SwapChainOf(TraceEvent data)
         {
-            var watch = Stopwatch.StartNew();
+            if (!_payloadProbed)
+            {
+                _payloadProbed = true;
+                try
+                {
+                    foreach (var name in data.PayloadNames)
+                    {
+                        if (name.IndexOf("SwapChain", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        _swapField = name;
+                        break;
+                    }
+                }
+                catch
+                {
+                    // 拿不到 payload 名字就算了
+                }
+            }
 
-            while (!_stopping && _ready)
+            if (_swapField == null) return 0;
+            try
+            {
+                var v = data.PayloadByName(_swapField);
+                return v == null ? 0 : Convert.ToInt64(v);
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        /// <summary>定期把 ETW 缓冲区推给消费者：不清刷的话事件会在核里等到默认的 1 秒刷新点。</summary>
+        private void FlushLoop(TraceEventSession session, int gen)
+        {
+            while (!_stopping && _ready && _gen == gen)
+            {
+                Thread.Sleep(FlushEveryMs);
+                try { session.Flush(); } catch { /* 会话正在关，下一轮自然退出 */ }
+            }
+        }
+
+        private void SampleLoop(int gen)
+        {
+            while (!_stopping && _ready && _gen == gen)
             {
                 Thread.Sleep(1000);
 
-                var elapsed = watch.ElapsedMilliseconds;
-                watch.Restart();
-                if (elapsed <= 0) continue;
+                _window.Prune(NowMs());
 
-                var now = Environment.TickCount;
-                foreach (var kv in _hits)
-                    _rates[kv.Key] = new Rate((int)Math.Round(kv.Value * 1000.0 / elapsed), now);
-
-                _hits.Clear();
-
-                // 已经退出的进程不该一直留着：按 PID 记账的字典否则只增不减
-                foreach (var kv in _rates)
-                    if (unchecked(now - kv.Value.At) > PruneMs)
-                        _rates.TryRemove(kv.Key, out _);
+                // 丢事件 = 每一秒都在少算帧，这种时候宁可承认不可靠，
+                // 也不能安静地显示一个偏小的数（这是"没小飞机准"最常见的来源）
+                try
+                {
+                    var lost = _session?.EventsLost ?? 0;
+                    if (lost > _lostLast)
+                    {
+                        var delta = lost - _lostLast;
+                        _lostLast = lost;
+                        _lostAtMs = NowMs();
+                        Interlocked.Add(ref _lostTotal, delta);
+                        Diag = $"ETW 丢事件 {delta} 条（累计 {EventsLost}）";
+                    }
+                }
+                catch
+                {
+                    // 会话正在重建时读不到，下一轮再说
+                }
             }
         }
 
