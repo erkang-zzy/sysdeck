@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using SysDeck.Core;
@@ -21,83 +23,57 @@ namespace SysDeck.UI
 
     /// <summary>
     /// 点小长条后展开的详情面板：上面一行三块主操作（清缓存 / 内存优化 / 退出），
-    /// 中间是原来设置页里的全部设置（显示内容、置顶 / 开机自启 / 放至托盘 / 检查更新 两行两列、
-    /// 主题、透明度），最底一行物理内存 / 运行时长。
-    /// 一键加速不在这里：它是小长条右侧那颗火箭。底板跟着主题走，默认暖砂。
+    /// 下面按卡片分组放全部设置，最底一行物理内存 / 运行时长。
+    ///
+    /// 这一版改成"行式布局"：所有格子由 <see cref="BuildCells"/> 从高度常量顺序推出来，
+    /// 位置、热区、绘制三者共用同一份 cell 清单。以前是 68 个 Sep/Top 常量各算各的，
+    /// 想加一行得同时改坐标、热区、绘制三处，改一次错一次。
+    ///
+    /// 视觉上的取舍：只有"选中 / 悬停"的格子有存在感（强调色底或抬起的填充），
+    /// 未选中一律是极淡的填充 + 一根细边，所以一屏看着是"几组设置"而不是"一堆按钮"。
     /// </summary>
     public sealed class IslandPanel : GlassForm
     {
-        // ---------- 布局（逻辑像素） ----------
+        // ---------- 尺寸体系（逻辑像素） ----------
         private const float WidthLogical = 352f;
-        private const float HeightLogical = 602f;
-        private const float PadX = 16f;
+        private const float PadX = 14f;
+        private const float ContentW = WidthLogical - PadX * 2f;
 
-        // 右侧竖排栏：透明度竖滑条 + 竖写的说明字。内容区到 ContentRight 为止，别压上去
-        private const float RailWidth = 44f;
-        private const float ContentRight = WidthLogical - RailWidth;
-        private const float RailTop = 94f;
-        private const float RailBottom = 508f;
+        private const float TopPad = 6f;
+        private const float HTitle = 18f;
+        private const float HAction = 36f;
+        private const float HSection = 14f;
+        private const float HRow = 26f;
+        private const float HChip = 24f;
+        private const float HInfo = 18f;
+        private const float HVersion = 12f;
 
-        private const float TitleTop = 4f;
-        private const float ActionTop = 30f;
-        private const float ActionCellH = 52f;
-        private const float ActionInset = 14f;
-        private const float ActionGapX = 8f;
+        private const float CardPad = 8f;          // 卡片内边距
+        private const float CardGap = 6f;          // 卡片之间
+        private const float InGap = 4f;            // 卡片内行与行之间
+        private const float CellGap = 5f;          // 同一行里格子之间
 
-        private const float Sep1Y = 90f;
-        private const float Sec1Top = 94f;
-        private const float ChipTop = 112f;
-        private const float ChipH = 24f;
-        private const float ChipGapY = 5f;
-        private const float ChipGapX = 6f;
+        private const int ChipCols = 3;
+        // 格子数量跟注册表走：以后加指标，设置页自己就多一格，不用回来改常量
+        private static int DefaultChipCount => SysDeck.Core.Metrics.All.Length;
 
-        // 置顶 / 开机自启 / 放至托盘 / 检查更新：两行两列
-        private const float Sep2Y = 202f;
-        private const float GridTop = 208f;
-        private const float GridCellH = 28f;
-        private const float GridGapX = 8f;
-        private const float GridGapY = 6f;
+        private const float ActionGap = 8f;
+        private const float LabelW = 54f;          // 行首标签占宽
+        private const int ActionCount = 3;
 
-        // 自动清理：标题 + 开关一行，阈值一行，间隔一行
-        private const float Sep3Y = 278f;
-
-        // 鼠标穿透：标题 + 三档（全程关闭 / 全程开启 / 智能穿透）
-        private const float PtTitleTop = 282f;
-        private const float PtSegTop = 300f;
-        private const float PtSegH = 26f;
-
-        private const float Sep3bY = 334f;
-        private const float AutoTitleTop = 338f;
-        private const float AutoPctTop = 362f;
-        private const float AutoMinTop = 392f;
-        private const float AutoChipH = 24f;
-        private const float AutoLabelW = 46f;
-
-        private const float Sep4Y = 424f;
-        private const float Sec3Top = 428f;
-        private const float SegTop = 444f;
-        private const float SegH = 26f;
-
-        // 任务栏外观：四个档位（关 / 全透明 / 模糊 / 亚克力）
-        private const float Sep4bY = 476f;
-        private const float TbTitleTop = 480f;
-        private const float TbSegTop = 498f;
-        private const float TbSegH = 26f;
-
-        private const float Sep5Y = 532f;
-        private const float InfoTop = 538f;
-        private const float InfoH = 22f;
-        // ---------- 热区编号 ----------
+        // ---------- 热区编号（自检靠这些常量做反射，别改值） ----------
         private const int HitNone = -1;
         private const int HitClose = 6;
         private const int HitTopMost = 20;
         private const int HitAutoStart = 21;
         private const int HitToTray = 22;
         private const int HitCheckUpdate = 23;
+        private const int HitAutoClean = 24;
         private const int HitThemeBase = 30;
         private const int HitSlider = 40;
         private const int HitChipBase = 50;
-        private const int HitAutoClean = 24;
+        private const int HitSubMenuBase = 120;    // CPU/GPU 格子上的下拉箭头（120 + 格子序号）
+        private const int HitSubMenuItemBase = 130; // 下拉里第 i 个细项
         private const int HitAutoPctBase = 60;
         private const int HitAutoMinBase = 70;
         private const int HitTaskbarBase = 80;
@@ -105,12 +81,9 @@ namespace SysDeck.UI
 
         private static readonly int[] PctSteps = { 85, 90, 95 };
         private static readonly int[] MinSteps = { 15, 30, 60 };
-
         private static readonly string[] ActionLabels = { "清缓存", "内存优化", "退出" };
 
         /// <summary>上面一行只有三块：0 清缓存(刷子) / 1 内存优化 / 2 退出(电源)。</summary>
-        private const int ActionCount = 3;
-
         private static int GlyphFor(int slot) => slot switch
         {
             0 => 2,
@@ -120,19 +93,57 @@ namespace SysDeck.UI
 
         private sealed record Chip(string Key, string Text, Func<bool> Get, Action<bool> Set);
 
+        /// <summary>一行里的一个格子：几何 + 种类 + 热区号，画和点都认它。</summary>
+        private enum CellKind
+        {
+            Section,    // 卡片标题（可带右侧小字）
+            Action,     // 顶部三个主操作
+            Chip,       // 显示内容勾选
+            Switch,     // 标签 + 小开关
+            Seg,        // 分段选择（主题 / 穿透 / 任务栏）
+            Pick,       // 小号分段（自动清理的阈值与间隔）
+            Slider,     // 横向滑条（底板透明度）
+            Info,       // 底部状态
+            Version,    // 版本号
+            Close       // 右上角收起
+        }
+
+        /// <summary>分段格子的分组：同一行里的序号要能分清是哪一排。</summary>
+        private const int GroupTheme = 0;
+        private const int GroupPenetrate = 1;
+        private const int GroupTaskbar = 2;
+
+        private sealed class Cell
+        {
+            public CellKind Kind;
+            public RectangleF Rect;
+            public int Hit = HitNone;
+            public int Index;
+            public int Group = -1;
+            public string Text = "";
+            public string Sub = "";
+            public string Label = "";
+            public bool Enabled = true;
+        }
+
+        /// <summary>布局结果：格子清单 + 卡片底色范围 + 总高。</summary>
+        private sealed class PanelLayout
+        {
+            public readonly List<Cell> Cells = new();
+            public readonly List<RectangleF> Cards = new();
+            public float Height;
+        }
+
         private readonly MainForm _main;
         private readonly List<Chip> _chips = new();
-        private readonly RectangleF[] _chipRects = new RectangleF[8];
-        private readonly RectangleF[] _segRects = new RectangleF[3];
-        private readonly RectangleF[] _tbSegRects = new RectangleF[4];
+        private readonly List<string> _menuKeys = new();
+        private PanelLayout _layout = new();
 
         private readonly Font _fTitle = new("Noto Sans SC Medium", 8.8f, FontStyle.Bold);
         private readonly Font _fSection = new("Noto Sans SC Medium", 8.2f);
         private readonly Font _fChip = new("Noto Sans SC Medium", 8.5f);
         private readonly Font _fRow = new("Noto Sans SC Medium", 8.8f);
         private readonly Font _fVersion = new("Noto Sans SC Light", 7.4f);
-
-        /// <summary>说明小字（穿透档位的含义那类）：比 _fVersion 略粗一档，浅底上才看得清。</summary>
         private readonly Font _fHint = new("Noto Sans SC Medium", 7.6f);
         private readonly Font _fAction = new("Noto Sans SC", 8.6f, FontStyle.Bold);
 
@@ -159,21 +170,6 @@ namespace SysDeck.UI
 
         private bool _lastLeftDown;
 
-        /// <summary>点面板自己、或者点回小长条，都不算"点外面"。</summary>
-        private bool ClickIsInside(Point screen)
-        {
-            if (Bounds.Contains(screen)) return true;
-            return _main.MiniBounds is Rectangle mini && mini.Contains(screen);
-        }
-
-        /// <summary>这一下按在别处了吗；是就把面板关掉。轮询和自检都走这一条。</summary>
-        internal bool CloseIfPressedOutside()
-        {
-            if (ClickIsInside(Cursor.Position)) return false;
-            ClosePanel();
-            return true;
-        }
-
         /// <summary>设计尺寸（物理像素）；首次显示时 WinForms 可能再放大一次，外面用它拉回来。</summary>
         public Size DesignSize { get; }
 
@@ -198,7 +194,23 @@ namespace SysDeck.UI
             Relayout();
 
             _refresh = new Timer { Interval = 900 };
-            _refresh.Tick += (_, _) => Core.Probe.Run("PanelRefresh", () => { if (Alive) Render(); });
+            _refresh.Tick += (_, _) => Core.Probe.Run("PanelRefresh", () => { if (Alive) Redraw(); });
+
+            // 悬停高亮的过渡：16ms 一帧、110ms 走完，鼠标扫过去是连续的一条，不是一格一格跳
+            _hoverAnim = new Timer { Interval = 16 };
+            _hoverAnim.Tick += (_, _) => Core.Probe.Run("PanelHover", HoverAnimTick);
+
+            // 合帧：鼠标 1000Hz 的时候，一次划过来就是几十个 WM_MOUSEMOVE。
+            // 以前每个消息都同步整窗推一遍（440×742 的分层位图，一次 1.3MB），
+            // UI 线程被喂满，悬停看着有半秒延迟。现在 11ms 内最多推一帧（约 90fps），
+            // 跟手够了，也不至于为了悬停一直满带宽上传。
+            _frame = new Timer { Interval = 11 };
+            _frame.Tick += (_, _) =>
+            {
+                _frame.Stop();
+                _frameQueued = false;
+                if (Alive) Render();
+            };
 
             // 鼠标离开面板一会儿就自己收；正在拖滑条、或者刚点了检查更新时不收
             _watch = new Timer { Interval = 40 };
@@ -228,19 +240,23 @@ namespace SysDeck.UI
         {
             var st = _main.Settings;
             _chips.Clear();
-            _chips.Add(new Chip("cpu", "CPU", () => st.ShowCpu, v => _main.SetDisplayOption("cpu", v)));
-            _chips.Add(new Chip("gpu", "GPU", () => st.ShowGpu, v => _main.SetDisplayOption("gpu", v)));
-            _chips.Add(new Chip("ram", "内存占用", () => st.ShowRam, v => _main.SetDisplayOption("ram", v)));
-            _chips.Add(new Chip("vram", "显存占用", () => st.ShowVram, v => _main.SetDisplayOption("vram", v)));
-            _chips.Add(new Chip("net", "网络流量", () => st.ShowNetwork, v => _main.SetDisplayOption("net", v)));
-            _chips.Add(new Chip("disk", "磁盘占用", () => st.ShowDisk, v => _main.SetDisplayOption("disk", v)));
-            _chips.Add(new Chip("fps", "FPS 帧率", () => st.ShowFps, v => _main.SetDisplayOption("fps", v)));
-            _chips.Add(new Chip("latency", "网络延迟", () => st.ShowLatency, v => _main.SetDisplayOption("latency", v)));
+            // 格子也从注册表生成：加一项指标只改 Metrics.All，这里不用动
+            foreach (var def in SysDeck.Core.Metrics.All)
+            {
+                var d = def;
+                _chips.Add(new Chip(d.Key, d.Label, () => d.Get(st), v => _main.SetDisplayOption(d.Key, v)));
+            }
         }
 
         protected override bool DrawPlate => true;
 
         protected override bool Themed => true;
+
+        /// <summary>
+        /// 设置页不吃「透明度」那张滑条：滑条只管小长条，设置页要一直是磨砂实底。
+        /// 以前这里没覆盖，设置页跟着全局 alpha 一起透，壁纸的花纹钻上来，一行一行看着发花。
+        /// </summary>
+        protected override int Alpha => 255;
 
         protected override float Zoom => 1f;
 
@@ -265,6 +281,7 @@ namespace SysDeck.UI
             base.OnShown(e);
             _refresh.Start();
             _watch.Start();
+            InvalidateContent();
         }
 
         /// <summary>主动收起（点右上角那一横、点了别的窗口、或外面要关它时用）。</summary>
@@ -274,16 +291,26 @@ namespace SysDeck.UI
             _closing = true;
             _refresh.Stop();
             _watch.Stop();
+            _hoverAnim.Stop();
+            _frame.Stop();
             Close();
         }
 
         /// <summary>换主题后由主窗叫一声，整块面板按新配色重画一遍。</summary>
-        internal void Repaint() => Render();
+        internal void Repaint()
+        {
+            InvalidatePlate();     // 底板缓存也一起作废，不然还是旧配色
+            Redraw();
+        }
 
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
+                _contentG?.Dispose();
+                _contentCache?.Dispose();
+                _hoverAnim.Dispose();
+                _frame.Dispose();
                 _refresh.Dispose();
                 _watch.Dispose();
                 _fTitle.Dispose();
@@ -291,7 +318,7 @@ namespace SysDeck.UI
                 _fChip.Dispose();
                 _fRow.Dispose();
                 _fVersion.Dispose();
-            _fHint.Dispose();
+                _fHint.Dispose();
                 _fAction.Dispose();
             }
 
@@ -300,66 +327,375 @@ namespace SysDeck.UI
 
         // ---------- 布局 ----------
 
-        private static RectangleF CloseRect(float w) => new(w - 38f, TitleTop, 24f, 18f);
+        /// <summary>逻辑高度：由布局推出来，加行会自动变高（自检按这个值反推 DPI 缩放）。</summary>
+        private static readonly float HeightLogical = BuildLayout(DefaultChipCount).Height;
 
-        private static RectangleF ActionRect(int index)
+        /// <summary>尺寸变了或者 chip 数量变了：重排一次，热区和绘制共用结果。</summary>
+        internal void Relayout()
         {
-            const float cellW = (ContentRight - ActionInset * 2f - ActionGapX * (ActionCount - 1)) / ActionCount;
-            return new RectangleF(
-                ActionInset + index * (cellW + ActionGapX),
-                ActionTop,
-                cellW, ActionCellH);
+            // 重排后锚点那一格可能已经不在原位置，菜单跟着作废，别留一个指向旧坐标的下拉
+            if (_subMenuAnchor != HitNone) CloseSubMenu();
+            _layout = BuildLayout(_chips.Count);
         }
 
-        /// <summary>设置四项：两行两列（0 置顶 / 1 开机自启 / 2 放至托盘 / 3 检查更新）。</summary>
-        private static RectangleF SettingCellRect(int index)
+        /// <summary>测试用：穿透三档里第 index 格的位置（逻辑像素）。</summary>
+        internal static RectangleF PtSegRect(int index) => SegRectOf(GroupPenetrate, index);
+
+        /// <summary>测试用：任务栏四档里第 index 格的位置（逻辑像素）。</summary>
+        internal static RectangleF TbSegRect(int index) => SegRectOf(GroupTaskbar, index);
+
+        /// <summary>测试用：常规卡里第 index 个开关行（0 置顶 / 1 自启 / 2 托盘 / 3 检查更新）。</summary>
+        internal static RectangleF SettingCellRect(int index)
         {
-            const float cellW = (ContentRight - PadX * 2f - GridGapX) / 2f;
-            var col = index % 2;
-            var row = index / 2;
-            return new RectangleF(
-                PadX + col * (cellW + GridGapX),
-                GridTop + row * (GridCellH + GridGapY),
-                cellW, GridCellH);
+            var layout = BuildLayout(DefaultChipCount);
+            foreach (var c in layout.Cells)
+                if (c.Kind == CellKind.Switch && c.Index == index) return c.Rect;
+            return RectangleF.Empty;
         }
 
-        /// <summary>自动清理的阈值 / 间隔小块（每行三块，文字标签占 AutoLabelW）。</summary>
-        private static RectangleF AutoChipRect(float top, int index)
+        /// <summary>测试用：自动清理那一行的整条（左标签 + 右侧小开关）。</summary>
+        internal static RectangleF AutoSwitchRect
         {
-            var left = PadX + AutoLabelW;
-            var cellW = (ContentRight - PadX - left - ChipGapX * 2f) / 3f;
-            return new RectangleF(left + index * (cellW + ChipGapX), top, cellW, AutoChipH);
+            get
+            {
+                var layout = BuildLayout(DefaultChipCount);
+                foreach (var c in layout.Cells)
+                    if (c.Kind == CellKind.Switch && c.Index == -1) return c.Rect;
+                return RectangleF.Empty;
+            }
         }
 
-        private static RectangleF AutoSwitchRect =>
-            new(ContentRight - PadX - 32f, AutoTitleTop + 3f, 32f, 17f);
+        /// <summary>测试用：自动清理的阈值单选第 index 块。</summary>
+        internal static RectangleF PctPickRect(int index) => PickRectOf(HitAutoPctBase, index);
 
-        private static RectangleF ChipRect(int index)
+        /// <summary>测试用：自动清理的间隔单选第 index 块。</summary>
+        internal static RectangleF MinPickRect(int index) => PickRectOf(HitAutoMinBase, index);
+
+        /// <summary>测试用：把 CPU/GPU 那一格的下拉摊开，并停在某个细项上，用来截图。</summary>
+        internal void DebugShowSubMenu(int chipIndex, int hoverItem)
         {
-            const float colW = (ContentRight - PadX * 2f - ChipGapX * 2f) / 3f;
-            var col = index % 3;
-            var row = index / 3;
-            return new RectangleF(
-                PadX + col * (colW + ChipGapX),
-                ChipTop + row * (ChipH + ChipGapY),
-                colW, ChipH);
+            OpenSubMenu(chipIndex);
+            SetHover(hoverItem >= 0 ? HitSubMenuItemBase + hoverItem : HitNone);
         }
 
-        private static RectangleF SegRect(int index)
+        /// <summary>测试用：下拉里第 index 项的位置（逻辑像素）。</summary>
+        internal RectangleF SubMenuItemRect(int index)
         {
-            const float w = (ContentRight - PadX * 2f - 16f) / 3f;
-            return new RectangleF(PadX + index * (w + 8f), SegTop, w, SegH);
+            var menu = SubMenuRect();
+            if (menu.Width <= 0f || index < 0 || index >= _menuKeys.Count) return RectangleF.Empty;
+            return MenuItemRect(menu, _menuKeys.Count, index);
         }
 
-        private static RectangleF TbSegRect(int index)
+
+        private static RectangleF PickRectOf(int hitBase, int index)
         {
-            const float gap = 6f;
-            var w = (ContentRight - PadX * 2f - gap * 3f) / 4f;
-            return new RectangleF(PadX + index * (w + gap), TbSegTop, w, TbSegH);
+            var layout = BuildLayout(DefaultChipCount);
+            foreach (var c in layout.Cells)
+                if (c.Kind == CellKind.Pick && c.Hit == hitBase + index) return c.Rect;
+            return RectangleF.Empty;
         }
 
-        /// <summary>右侧竖滑条：低透明度在下、高在上。</summary>
-        private static RectangleF RailTrack => new(WidthLogical - 34f, RailTop, 8f, RailBottom - RailTop);
+        /// <summary>内容区右边界（逻辑像素），自检拿来验"格子没出界"。</summary>
+        internal const float ContentRight = WidthLogical - PadX;
+
+        private static RectangleF SegRectOf(int group, int index)
+        {
+            var layout = BuildLayout(DefaultChipCount);
+            foreach (var c in layout.Cells)
+                if (c.Kind == CellKind.Seg && c.Group == group && c.Index == index) return c.Rect;
+            return RectangleF.Empty;
+        }
+
+        /// <summary>
+        /// 唯一的一份布局：从上往下按行高累加，卡片范围顺手记下来。
+        /// 纯函数——只跟 chip 数量有关，谁画谁点都读这一个结果。
+        /// </summary>
+        private static PanelLayout BuildLayout(int chipCount)
+        {
+            var layout = new PanelLayout();
+            var cells = layout.Cells;
+            var y = TopPad;
+
+            // ---- 标题行 ----
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Section,
+                Rect = new RectangleF(PadX, y, ContentW - 40f, HTitle),
+                Text = "系统状态"
+            });
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Close,
+                Rect = new RectangleF(PadX + ContentW - 26f, y + 1f, 26f, HTitle - 2f),
+                Hit = HitClose
+            });
+            y += HTitle + 6f;
+
+            // ---- 三个主操作 ----
+            var actionW = (ContentW - ActionGap * (ActionCount - 1)) / ActionCount;
+            for (var i = 0; i < ActionCount; i++)
+            {
+                cells.Add(new Cell
+                {
+                    Kind = CellKind.Action,
+                    Rect = new RectangleF(PadX + i * (actionW + ActionGap), y, actionW, HAction),
+                    Hit = i,
+                    Index = i,
+                    Text = ActionLabels[i]
+                });
+            }
+            y += HAction + 8f;
+
+            // ---- 卡片 1：常驻显示 ----
+            var cardTop = y;
+            y += CardPad;
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Section,
+                Rect = new RectangleF(PadX + CardPad, y, ContentW - CardPad * 2f, HSection),
+                Text = "常驻显示"
+            });
+            y += HSection + InGap;
+
+            var innerW = ContentW - CardPad * 2f;
+            var chipW = (innerW - CellGap * (ChipCols - 1)) / ChipCols;
+            var rows = Math.Max(1, (chipCount + ChipCols - 1) / ChipCols);
+            for (var i = 0; i < chipCount; i++)
+            {
+                var col = i % ChipCols;
+                var row = i / ChipCols;
+                cells.Add(new Cell
+                {
+                    Kind = CellKind.Chip,
+                    Rect = new RectangleF(
+                        PadX + CardPad + col * (chipW + CellGap),
+                        y + row * (HChip + CellGap),
+                        chipW, HChip),
+                    Hit = HitChipBase + i,
+                    Index = i
+                });
+            }
+            y += rows * (HChip + CellGap) - CellGap + CardPad;
+            layout.Cards.Add(new RectangleF(PadX, cardTop, ContentW, y - cardTop));
+
+            // ---- 卡片 2：常规（两行两列） ----
+            y += CardGap;
+            cardTop = y;
+            y += CardPad;
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Section,
+                Rect = new RectangleF(PadX + CardPad, y, innerW, HSection),
+                Text = "常规"
+            });
+            y += HSection + InGap;
+
+            var halfW = (innerW - CellGap) / 2f;
+            var switches = new[]
+            {
+                (Hit: HitTopMost, Label: "置顶"),
+                (Hit: HitAutoStart, Label: "开机自启"),
+                (Hit: HitToTray, Label: "放至托盘"),
+                (Hit: HitCheckUpdate, Label: "检查更新")
+            };
+            for (var i = 0; i < switches.Length; i++)
+            {
+                var col = i % 2;
+                var row = i / 2;
+                cells.Add(new Cell
+                {
+                    Kind = CellKind.Switch,
+                    Rect = new RectangleF(
+                        PadX + CardPad + col * (halfW + CellGap),
+                        y + row * (HRow + InGap),
+                        halfW, HRow),
+                    Hit = switches[i].Hit,
+                    Index = i,
+                    Label = switches[i].Label
+                });
+            }
+            y += 2 * HRow + InGap + CardPad;
+            layout.Cards.Add(new RectangleF(PadX, cardTop, ContentW, y - cardTop));
+
+            // ---- 卡片 3：自动清理（开关 + 摘要一行，阈值间隔一行） ----
+            y += CardGap;
+            cardTop = y;
+            y += CardPad;
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Switch,
+                Rect = new RectangleF(PadX + CardPad, y, innerW, HRow),
+                Hit = HitAutoClean,
+                Index = -1,
+                Label = "内存优化自动清理"
+            });
+            y += HRow + InGap;
+
+            // 一行塞两组：≥ 85/90/95 与 每 15/30/60 分
+            var pickLead = 16f;
+            // 一行里两前导 + 六格，缝隙一共 8 个（前导后各 1、组内各 2、两组之间 2），
+            // 之前按 5 个算，右边会顶出卡片 7px
+            var pickW = (innerW - pickLead * 2f - CellGap * 8f) / 6f;
+            var px = PadX + CardPad;
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Section,
+                Rect = new RectangleF(px, y, pickLead, HChip),
+                Text = "≥"
+            });
+            px += pickLead + CellGap;
+            for (var i = 0; i < PctSteps.Length; i++)
+            {
+                cells.Add(new Cell
+                {
+                    Kind = CellKind.Pick,
+                    Rect = new RectangleF(px + i * (pickW + CellGap), y, pickW, HChip),
+                    Hit = HitAutoPctBase + i,
+                    Index = i,
+                    Text = $"{PctSteps[i]}%"
+                });
+            }
+            px += PctSteps.Length * (pickW + CellGap) + CellGap;
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Section,
+                Rect = new RectangleF(px, y, pickLead, HChip),
+                Text = "每"
+            });
+            px += pickLead + CellGap;
+            for (var i = 0; i < MinSteps.Length; i++)
+            {
+                cells.Add(new Cell
+                {
+                    Kind = CellKind.Pick,
+                    Rect = new RectangleF(px + i * (pickW + CellGap), y, pickW, HChip),
+                    Hit = HitAutoMinBase + i,
+                    Index = i,
+                    Text = $"{MinSteps[i]}分"
+                });
+            }
+            y += HChip + CardPad;
+            layout.Cards.Add(new RectangleF(PadX, cardTop, ContentW, y - cardTop));
+
+            // ---- 卡片 4：鼠标穿透 ----
+            y += CardGap;
+            cardTop = y;
+            y += CardPad;
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Section,
+                Rect = new RectangleF(PadX + CardPad, y, innerW, HSection),
+                Text = "鼠标穿透"
+            });
+            y += HSection + InGap;
+
+            var ptW = (innerW - CellGap * 2f) / 3f;
+            for (var i = 0; i < 3; i++)
+            {
+                cells.Add(new Cell
+                {
+                    Kind = CellKind.Seg,
+                    Rect = new RectangleF(PadX + CardPad + i * (ptW + CellGap), y, ptW, HRow),
+                    Hit = HitPenetrateBase + i,
+                    Index = i,
+                    Group = GroupPenetrate,
+                    Text = AppSettings.PenetrateName(i)
+                });
+            }
+            y += HRow + CardPad;
+            layout.Cards.Add(new RectangleF(PadX, cardTop, ContentW, y - cardTop));
+
+            // ---- 卡片 5：外观（主题 / 底板透明度 / 任务栏） ----
+            y += CardGap;
+            cardTop = y;
+            y += CardPad;
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Section,
+                Rect = new RectangleF(PadX + CardPad, y, innerW, HSection),
+                Text = "外观"
+            });
+            y += HSection + InGap;
+
+            var segW = (innerW - LabelW - InGap - CellGap * 2f) / 3f;
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Section,
+                Rect = new RectangleF(PadX + CardPad, y, LabelW, HRow),
+                Text = "主题"
+            });
+            for (var i = 0; i < 3; i++)
+            {
+                cells.Add(new Cell
+                {
+                    Kind = CellKind.Seg,
+                    Rect = new RectangleF(PadX + CardPad + LabelW + InGap + i * (segW + CellGap), y, segW, HRow),
+                    Hit = HitThemeBase + i,
+                    Index = i,
+                    Group = GroupTheme,
+                    Text = Theme.NameOf((ThemeKind)i)
+                });
+            }
+            y += HRow + InGap;
+
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Section,
+                Rect = new RectangleF(PadX + CardPad, y, LabelW, HChip),
+                Text = "透明度"
+            });
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Slider,
+                Rect = new RectangleF(PadX + CardPad + LabelW + InGap, y, innerW - LabelW - InGap, HChip),
+                Hit = HitSlider
+            });
+            y += HChip + InGap;
+
+            var tbW = (innerW - LabelW - InGap - CellGap * 3f) / 4f;
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Section,
+                Rect = new RectangleF(PadX + CardPad, y, LabelW, HRow),
+                Text = "任务栏"
+            });
+            for (var i = 0; i < 4; i++)
+            {
+                cells.Add(new Cell
+                {
+                    Kind = CellKind.Seg,
+                    Rect = new RectangleF(PadX + CardPad + LabelW + InGap + i * (tbW + CellGap), y, tbW, HRow),
+                    Hit = HitTaskbarBase + i,
+                    Index = i,
+                    Group = GroupTaskbar,
+                    Text = TaskbarGlass.NameOf(i)
+                });
+            }
+            y += HRow + CardPad;
+            layout.Cards.Add(new RectangleF(PadX, cardTop, ContentW, y - cardTop));
+
+            // ---- 底部信息 + 版本号 ----
+            y += 2f;
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Info,
+                Rect = new RectangleF(PadX, y, ContentW, HInfo)
+            });
+            y += HInfo;
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Version,
+                Rect = new RectangleF(PadX, y, ContentW, HVersion)
+            });
+            y += HVersion + 10f;
+
+            layout.Height = y;
+            return layout;
+        }
+
+        /// <summary>滑条的轨道区（去掉右侧的百分比字）。</summary>
+        private static RectangleF TrackOf(RectangleF slider) =>
+            new(slider.X, slider.Y + slider.Height / 2f - 2.5f, slider.Width - 38f, 5f);
 
         // ---------- 画面 ----------
 
@@ -367,89 +703,1020 @@ namespace SysDeck.UI
         {
             if (size.Width <= 0 || size.Height <= 0) return;
 
+            // 静态内容画进缓存位图：鼠标划过时只叠一块高亮，不再把整页的字重排一遍。
+            // 以前每次 hover 变化都重画整页（渐变 + 二十来段文字），一帧十几毫秒，看着就是"发粘"。
+            EnsureContent(size, scale);
+            if (_contentCache != null) g.DrawImageUnscaled(_contentCache, 0, 0);
+
+            var hasHover = _hoverShown != HitNone || _hoverFading != HitNone;
+
             g.ScaleTransform(scale, scale);
-            var w = size.Width / scale;
-            var h = size.Height / scale;
+            var pal = Theme.P;
+
+            // 上一块淡出、这一块淡入，110ms 缓出，跟手又不生硬
+            if (hasHover)
+            {
+                if (_hoverFading != HitNone) DrawHoverBlock(g, _hoverFading, Ease(1f - _hoverT));
+                if (_hoverShown != HitNone) DrawHoverBlock(g, _hoverShown, Ease(_hoverT));
+            }
+
+            // 穿透那句说明跟着鼠标停在哪一档走（一句话，每帧画也不心疼）
+            DrawPenetrateHint(g, pal);
+
+            // 格子右边的下拉箭头：每帧现画，才能单独跟着鼠标亮
+            DrawChipArrows(g, pal);
+
+            // CPU / GPU 格子上点开的小菜单：叠在静态层上面画，开了就盖住下面几行
+            DrawSubMenu(g, pal);
+
+            g.ResetTransform();
+        }
+
+        private static float Ease(float t)
+        {
+            t = Num.Clamp(t, 0f, 1f);
+            return 1f - (1f - t) * (1f - t);
+        }
+
+        private Bitmap? _contentCache;
+        private Graphics? _contentG;
+        private bool _contentDirty = true;
+
+        /// <summary>数据/开关/主题变了要重画静态层；纯粹挪鼠标不碰它。</summary>
+        private void InvalidateContent() => _contentDirty = true;
+
+        /// <summary>重画整页（会重算静态层）。</summary>
+        private void Redraw()
+        {
+            _contentDirty = true;
+            Render();
+        }
+
+        private void EnsureContent(Size size, float scale)
+        {
+            if (_contentCache == null || _contentCache.Width != size.Width || _contentCache.Height != size.Height)
+            {
+                _contentG?.Dispose();
+                _contentCache?.Dispose();
+                _contentCache = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
+                _contentG = Graphics.FromImage(_contentCache);
+                _contentG.SmoothingMode = SmoothingMode.AntiAlias;
+                _contentG.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                _contentG.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                _contentDirty = true;
+            }
+
+            if (!_contentDirty) return;
+
+            _contentG!.Clear(Color.Transparent);
+            _contentG.ScaleTransform(scale, scale);
+
+            var saved = _hover;
+            _hover = HitNone;          // 静态层永远不带 hover，悬停单独一层叠上去
+            try { DrawCells(_contentG); }
+            finally
+            {
+                _hover = saved;
+                _contentG.ResetTransform();
+            }
+
+            _contentDirty = false;
+        }
+
+        /// <summary>悬停高亮块：只是叠在静态层上的一块圆角亮底 + 强调色描边。</summary>
+        private void DrawHoverBlock(Graphics g, int hit, float t)
+        {
+            if (hit == HitNone || t <= 0.01f) return;
+
+            Cell? target = null;
+            foreach (var c in _layout.Cells)
+                if (c.Hit == hit) { target = c; break; }
+            if (target == null) return;
+
+            // 标签行、底部信息、滑条轨道不给高亮块（滑条自己有把手）
+            if (target.Kind is CellKind.Section or CellKind.Info or CellKind.Version or CellKind.Slider) return;
+            if (target.Kind == CellKind.Seg && !SegEnabled(target)) return;
+
+            var pal = Theme.P;
+            var rect = target.Kind == CellKind.Close
+                ? RectangleF.Inflate(target.Rect, -2.5f, -2.5f)
+                : target.Rect;
+
+            var radius = target.Kind switch
+            {
+                CellKind.Action => 9f,
+                CellKind.Chip => 8f,
+                CellKind.Close => 5f,
+                CellKind.Switch => 7f,
+                CellKind.Pick => 7f,
+                _ => 8f
+            };
+
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using var path = RoundedPath(rect, radius);
+            using (var fill = new SolidBrush(Color.FromArgb((int)Math.Round((pal.Light ? 92 : 42) * t), 255, 255, 255)))
+                g.FillPath(fill, path);
+            using var border = new Pen(Color.FromArgb((int)Math.Round(210 * t), pal.Accent), 1.3f);
+            g.DrawPath(border, path);
+        }
+
+        /// <summary>穿透那句小字：鼠标停在哪一档就解释哪一档，移开立刻回到当前选中的那档。</summary>
+        private void DrawPenetrateHint(Graphics g, Palette pal)
+        {
+            Cell? row = null;
+            foreach (var c in _layout.Cells)
+                if (c.Kind == CellKind.Section && c.Text == "鼠标穿透") { row = c; break; }
+            if (row == null) return;
+
+            var mode = AppSettings.PenetrateClamp(_main.Settings.PenetrateMode);
+            foreach (var c in _layout.Cells)
+                if (c.Kind == CellKind.Seg && c.Group == GroupPenetrate && c.Hit == _hover) mode = c.Index;
+
+            var right = PadX + ContentW - CardPad;
+            TextOut(g, PtHint(mode), _fHint, pal.TextFaint,
+                new RectangleF(right - 200f, row.Rect.Y, 200f, row.Rect.Height),
+                ContentAlignment.MiddleRight);
+        }
+
+        private void DrawCells(Graphics g)
+        {
             var pal = Theme.P;
             var data = _main.GetIslandData();
+            var layout = _layout;
 
-            // 标题 + 右上角的收起横线
-            TextOut(g, "系统状态", _fTitle, pal.TextStrong,
-                new RectangleF(PadX, TitleTop, 120f, 18f), ContentAlignment.MiddleLeft);
+            // 卡片底：浅色一层柔光 + 一根细边，分组靠它，不靠分割线
+            foreach (var card in layout.Cards)
+            {
+                using var path = RoundedPath(card, 10f);
+                using (var fill = new SolidBrush(Color.FromArgb(pal.Light ? 64 : 26, 255, 255, 255)))
+                    g.FillPath(fill, path);
+                using var border = new Pen(
+                    Color.FromArgb(pal.Light ? 46 : 20, pal.Edge), 1f);
+                g.DrawPath(border, path);
+            }
 
-            var close = CloseRect(w);
+            foreach (var cell in layout.Cells)
+            {
+                switch (cell.Kind)
+                {
+                    case CellKind.Section:
+                        DrawSection(g, cell, pal);
+                        break;
+                    case CellKind.Close:
+                        DrawClose(g, cell, pal);
+                        break;
+                    case CellKind.Action:
+                        DrawAction(g, cell, pal);
+                        break;
+                    case CellKind.Chip:
+                        DrawChip(g, cell, pal);
+                        break;
+                    case CellKind.Switch:
+                        DrawSwitch(g, cell, pal);
+                        break;
+                    case CellKind.Seg:
+                        DrawSeg(g, cell, pal);
+                        break;
+                    case CellKind.Pick:
+                        DrawPick(g, cell, pal);
+                        break;
+                    case CellKind.Slider:
+                        DrawSlider(g, cell, pal);
+                        break;
+                    case CellKind.Info:
+                        DrawInfo(g, cell, pal, data);
+                        break;
+                    case CellKind.Version:
+                        TextOut(g, "v" + Updater.VersionText, _fVersion, pal.TextFaint,
+                            cell.Rect, ContentAlignment.MiddleCenter);
+                        break;
+                }
+            }
+        }
+
+        /// <summary>卡片标题 / 行首标签。右侧那句小字按当前状态现算，不占布局。</summary>
+        private void DrawSection(Graphics g, Cell cell, Palette pal)
+        {
+            var isTitle = cell.Text is "系统状态" or "常驻显示" or "常规" or "鼠标穿透" or "外观";
+            var font = cell.Text == "系统状态" ? _fTitle : isTitle ? _fSection : _fRow;
+            var color = cell.Text == "系统状态" ? pal.TextStrong : isTitle ? pal.TextMuted : pal.TextBody;
+            TextOut(g, cell.Text, font, color, cell.Rect, ContentAlignment.MiddleLeft);
+
+            var sub = cell.Text switch
+            {
+                // 穿透那句小字在悬停层里单独画（跟着鼠标走），静态层不画，免得两处互相覆盖
+                "鼠标穿透" => string.Empty,
+                "外观" => TaskbarGlass.Supported ? string.Empty : "任务栏仅 Win11 支持",
+                _ => cell.Sub
+            };
+            if (sub.Length == 0) return;
+
+            // 标题只占左半边时，小字就贴在整行右端；挤压到标签列也不重叠
+            var right = PadX + ContentW - CardPad;
+            TextOut(g, sub, _fHint, pal.TextFaint,
+                new RectangleF(right - 200f, cell.Rect.Y, 200f, cell.Rect.Height),
+                ContentAlignment.MiddleRight);
+        }
+
+        /// <summary>穿透档位右边那句小字：让人一眼看出这档什么意思、要改去哪儿改。</summary>
+        private static string PtHint(int mode) => mode switch
+        {
+            1 => "全程穿透 · 改档去托盘右键",
+            2 => "悬停时智能判断",
+            _ => "小长条不穿透"
+        };
+
+        private void DrawClose(Graphics g, Cell cell, Palette pal)
+        {
+            var rect = cell.Rect;
             if (_hover == HitClose)
             {
-                using var hoverPath = RoundedPath(close, 5f);
+                using var hoverPath = RoundedPath(rect, 5f);
                 using var hoverFill = new SolidBrush(Color.FromArgb(46, 255, 255, 255));
                 g.FillPath(hoverFill, hoverPath);
             }
-            using (var dash = new Pen(Color.FromArgb(_hover == HitClose ? 240 : 170, pal.TextBody), 1.6f))
-                g.DrawLine(dash, close.Left + 7f, close.Top + close.Height / 2f, close.Right - 7f, close.Top + close.Height / 2f);
 
-            // 三项主操作（一行三块，做大）
-            for (var i = 0; i < ActionCount; i++) DrawAction(g, i, pal);
+            using var dash = new Pen(Color.FromArgb(_hover == HitClose ? 240 : 170, pal.TextBody), 1.6f);
+            g.DrawLine(dash, rect.Left + 7f, rect.Y + rect.Height / 2f, rect.Right - 7f, rect.Y + rect.Height / 2f);
+        }
 
-            DrawDivider(g, Sep1Y, pal);
+        /// <summary>顶部三块主操作：横排图标 + 文字，比原来那三张大卡轻一档。</summary>
+        private void DrawAction(Graphics g, Cell cell, Palette pal)
+        {
+            var rect = cell.Rect;
+            var lit = _hover == cell.Hit;
 
-            // 显示内容：8 个勾选块，三列
-            TextOut(g, "显示内容", _fSection, pal.TextMuted, new RectangleF(PadX, Sec1Top, 200f, 14f));
-            for (var i = 0; i < _chips.Count; i++) DrawChip(g, i, pal);
+            DrawSurface(g, rect, 9f, pal, false, lit, true);
 
-            DrawDivider(g, Sep2Y, pal);
+            const float iconSize = 17f;
+            const float textW = 58f;
+            var startX = rect.X + (rect.Width - (iconSize + 6f + textW)) / 2f;
+            var icon = new RectangleF(startX, rect.Y + (rect.Height - iconSize) / 2f, iconSize, iconSize);
+            Glyph.Draw(g, GlyphFor(cell.Index), icon, Color.FromArgb(lit ? 255 : 226, pal.CellIcon), 1.4f);
 
-            // 设置四项：两行两列（三个小开关 + 一个检查更新按钮）
-            for (var i = 0; i < 4; i++) DrawSettingCell(g, i, pal);
+            TextOut(g, cell.Text, _fAction, lit ? pal.TextStrong : pal.CellText,
+                new RectangleF(startX + iconSize + 6f, rect.Y, textW, rect.Height), ContentAlignment.MiddleLeft);
+        }
 
-            DrawDivider(g, Sep3Y, pal);
+        /// <summary>
+        /// 显示内容：多选。开着的用强调色淡底 + 强调色字（不是实心块），关着的只剩一根细边。
+        /// 实心块一多整张卡就发闷，淡底既看得出开了几项，又不抢视线。
+        /// </summary>
+        private void DrawChip(Graphics g, Cell cell, Palette pal)
+        {
+            var chip = _chips[cell.Index];
+            var on = chip.Get();
+            var lit = _subMenuAnchor == cell.Hit;
 
-            // 鼠标穿透：全程关闭 / 全程开启 / 智能穿透
-            TextOut(g, "鼠标穿透", _fSection, pal.TextMuted, new RectangleF(PadX, PtTitleTop, 200f, 14f));
-            var ptHint = PtHint(AppSettings.PenetrateClamp(_main.Settings.PenetrateMode));
-            if (ptHint.Length > 0)
-                TextOut(g, ptHint, _fHint, pal.TextMuted,
-                    new RectangleF(WidthLogical - PadX - RailWidth - 6f - 230f, PtTitleTop, 230f, 14f), ContentAlignment.TopRight);
-            DrawPenetrateSegments(g, pal);
+            DrawSurface(g, cell.Rect, 8f, pal, false, lit, true, on ? pal.Accent : (Color?)null);
 
-            DrawDivider(g, Sep3bY, pal);
+            // CPU / GPU 这两格右边留一小截给下拉箭头。箭头本身不画在缓存里——
+            // 它要跟着鼠标单独亮，画进静态层就没法变了，见 DrawChipArrows。
+            var hasMenu = MenuKeys(cell.Index).Count > 0;
+            var textRect = cell.Rect;
+            if (hasMenu)
+                textRect = new RectangleF(cell.Rect.X + 4f, cell.Rect.Y, cell.Rect.Width - 22f, cell.Rect.Height);
 
-            // 自动清理：阈值 + 间隔，和内存优化页那份设置是同一组键
-            DrawAutoClean(g, pal);
+            TextOut(g, chip.Text, _fChip, on ? pal.Accent : pal.ChipText,
+                textRect, ContentAlignment.MiddleCenter);
+        }
 
-            DrawDivider(g, Sep4Y, pal);
+        /// <summary>CPU / GPU 格子右侧那个小箭头：跟着鼠标单独亮，亮的时候自己带一小块底色。</summary>
+        private void DrawChipArrows(Graphics g, Palette pal)
+        {
+            foreach (var cell in _layout.Cells)
+            {
+                if (cell.Kind != CellKind.Chip || MenuKeys(cell.Index).Count == 0) continue;
 
-            // 外观：主题（透明度已经挪到右侧竖栏）
-            TextOut(g, "外观", _fSection, pal.TextMuted, new RectangleF(PadX, Sec3Top, 200f, 14f));
-            DrawSegments(g, pal);
+                var open = _subMenuAnchor == cell.Hit;
+                var hot = _hover == HitSubMenuBase + cell.Index;
+                var rect = ArrowZone(cell.Rect);
 
-            DrawDivider(g, Sep4bY, pal);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                if (hot || open)
+                {
+                    // 高亮块整个待在这一格的圆角里头：以前往上下各撑 3px，
+                    // 实机上就是一小块淡橙糊在格子边缘外头，看着像脏了。
+                    var box = new RectangleF(rect.X + 1.5f, cell.Rect.Y + 2.5f, rect.Width - 3f, cell.Rect.Height - 5f);
+                    using var path = RoundedPath(box, 5f);
+                    using var fill = new SolidBrush(Color.FromArgb(pal.Light ? 34 : 46, pal.Accent));
+                    g.FillPath(fill, path);
+                }
 
-            // 任务栏：关 / 全透明 / 模糊 / 亚克力
-            TextOut(g, "任务栏", _fSection, pal.TextMuted, new RectangleF(PadX, TbTitleTop, 200f, 14f));
-            var tbHint = TaskbarGlass.Supported ? _main.TaskbarHint() : "仅 Win11 支持";
-            if (tbHint.Length > 0)
-                TextOut(g, tbHint, _fVersion, pal.TextFaint,
-                    new RectangleF(WidthLogical - PadX - RailWidth - 6f - 190f, TbTitleTop, 190f, 14f), ContentAlignment.TopRight);
-            DrawTaskbarSegments(g, pal);
+                var color = hot || open ? pal.Accent : pal.TextMuted;
+                TextOut(g, open ? "▴" : "▾", _fHint, color, rect, ContentAlignment.MiddleCenter);
+            }
+        }
 
-            DrawDivider(g, Sep5Y, pal);
+        /// <summary>箭头的热区和绘制区（右侧 18 宽那一小条）。</summary>
+        private static RectangleF ArrowZone(RectangleF chip) =>
+            new(chip.Right - 18f, chip.Y, 16f, chip.Height);
 
+        // ---------- CPU / GPU 上的细项小菜单 ----------
+        // 常驻显示里的 CPU、GPU 两个格子在右边留了一小截箭头，点开会落下一个小卡片，
+        // 温度、频率、功耗、电压都摆在里头，多选，勾哪个长条上就多显示哪一个。
+        // 不单独占一张卡：设置页本来就长，这几项只有点 CPU/GPU 时才想得起来去调。
+
+        private int _subMenuAnchor = HitNone;
+
+        private const float MenuCellW = 84f;   // 74 放不下"1%低帧"，字被截成"1%…"
+        private const float MenuCellH = 26f;
+        private const float MenuPad = 8f;
+        private const float MenuGap = 5f;
+
+        /// <summary>这一格有没有下拉：只要有细项就有（CPU / GPU 是温度频率功耗，FPS 是 1% 低帧）。</summary>
+        private static List<string> MenuKeys(int chipIndex)
+        {
+            var keys = new List<string>(4);
+            if (chipIndex < 0 || chipIndex >= SysDeck.Core.Metrics.All.Length) return keys;
+
+            // 别再写死是哪几格：以后哪一项加了细项，下拉自动就有
+            var kind = SysDeck.Core.Metrics.All[chipIndex].Kind;
+            foreach (var def in SysDeck.Core.Metrics.SubsOf(kind)) keys.Add(def.Key);
+            return keys;
+        }
+
+        private Cell? FindCell(int hit)
+        {
+            foreach (var c in _layout.Cells) if (c.Hit == hit) return c;
+            return null;
+        }
+
+        /// <summary>菜单落在箭头下面；贴到底就翻到格子上方，别被窗口边缘切掉。</summary>
+        private RectangleF SubMenuRect()
+        {
+            if (_subMenuAnchor == HitNone) return RectangleF.Empty;
+            var anchor = FindCell(_subMenuAnchor);
+            if (anchor == null) return RectangleF.Empty;
+
+            var n = _menuKeys.Count;
+            var cols = n > 1 ? 2 : 1;
+            var rows = (n + cols - 1) / cols;
+            if (rows < 1) rows = 1;
+
+            var w = MenuCellW * cols + MenuGap * (cols - 1) + MenuPad * 2f;
+            var h = MenuCellH * rows + MenuGap * (rows - 1) + MenuPad * 2f;
+
+            var x = anchor.Rect.Right - w;
+            if (x < PadX + CardPad) x = PadX + CardPad;
+            if (x + w > ContentRight) x = ContentRight - w;
+
+            var y = anchor.Rect.Bottom + 5f;
+            if (y + h > HeightLogical - 10f) y = anchor.Rect.Top - 5f - h;
+
+            return new RectangleF(x, y, w, h);
+        }
+
+        /// <summary>菜单里第 i 格的位置（两列，行优先）。</summary>
+        private static RectangleF MenuItemRect(RectangleF menu, int count, int i)
+        {
+            var cols = count > 1 ? 2 : 1;
+            var col = i % cols;
+            var row = i / cols;
+            return new RectangleF(
+                menu.X + MenuPad + col * (MenuCellW + MenuGap),
+                menu.Y + MenuPad + row * (MenuCellH + MenuGap),
+                MenuCellW, MenuCellH);
+        }
+
+        private void OpenSubMenu(int chipIndex)
+        {
+            var keys = MenuKeys(chipIndex);
+            if (keys.Count == 0) return;
+
+            var hit = HitChipBase + chipIndex;
+            if (_subMenuAnchor == hit)
+            {
+                CloseSubMenu();
+                return;
+            }
+
+            _subMenuAnchor = hit;
+            _menuKeys.Clear();
+            _menuKeys.AddRange(keys);
+            Redraw();
+        }
+
+        private void CloseSubMenu()
+        {
+            if (_subMenuAnchor == HitNone) return;
+            _subMenuAnchor = HitNone;
+            _menuKeys.Clear();
+            Redraw();
+        }
+
+        private void DrawSubMenu(Graphics g, Palette pal)
+        {
+            var menu = SubMenuRect();
+            if (menu.Width <= 0f) return;
+
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            // 一圈很淡的投影：菜单压在下面几行字上，没影子就分不清谁在上面
+            for (var k = 3; k >= 1; k--)
+            {
+                var sr = RectangleF.Inflate(menu, k * 1.5f, k * 1.5f);
+                sr.Offset(0f, k * 0.9f);
+                using var sp = RoundedPath(sr, 10f + k);
+                using var sb = new SolidBrush(Color.FromArgb(pal.Light ? 10 : 16, 0, 0, 0));
+                g.FillPath(sb, sp);
+            }
+
+            using (var path = RoundedPath(menu, 10f))
+            {
+                using (var fill = new SolidBrush(pal.Light
+                           ? Color.FromArgb(253, 251, 247)
+                           : Color.FromArgb(38, 46, 58)))
+                    g.FillPath(fill, path);
+
+                using (var pen = new Pen(pal.Light
+                           ? Color.FromArgb(70, 120, 100, 80)
+                           : Color.FromArgb(60, 0, 0, 0), 1f))
+                    g.DrawPath(pen, path);
+            }
+
+            for (var i = 0; i < _menuKeys.Count; i++)
+            {
+                var def = SysDeck.Core.Metrics.SubByKey(_menuKeys[i]);
+                if (def == null) continue;
+
+                var rect = MenuItemRect(menu, _menuKeys.Count, i);
+                var ok = def.Available();
+                var on = ok && def.Get(_main.Settings);
+                var lit = ok && _hover == HitSubMenuItemBase + i;
+
+                if (lit)
+                {
+                    using var hl = RoundedPath(rect, 6f);
+                    using var hb = new SolidBrush(pal.Light ? Color.FromArgb(26, 0, 0, 0) : Color.FromArgb(44, 255, 255, 255));
+                    using var hp = new Pen(Color.FromArgb(pal.Light ? 18 : 30, 0, 0, 0), 1f);
+                    g.FillPath(hb, hl);
+                    g.DrawPath(hp, hl);
+                }
+
+                var box = new RectangleF(rect.X + 6f, rect.Y + (rect.Height - 11f) / 2f, 11f, 11f);
+                using (var boxPath = RoundedPath(box, 3f))
+                {
+                    if (on)
+                    {
+                        using var fill = new SolidBrush(pal.Accent);
+                        g.FillPath(fill, boxPath);
+                        using var tick = new Pen(Color.White, 1.6f);
+                        g.DrawLines(tick, new[]
+                        {
+                            new PointF(box.X + 2.6f, box.Y + 5.6f),
+                            new PointF(box.X + 4.8f, box.Y + 8f),
+                            new PointF(box.X + 8.6f, box.Y + 3.2f)
+                        });
+                    }
+                    else
+                    {
+                        using var pen = new Pen(ok
+                            ? Color.FromArgb(pal.Light ? 120 : 110, 255, 255, 255)
+                            : Color.FromArgb(50, 128, 128, 128), 1.2f);
+                        g.DrawPath(pen, boxPath);
+                    }
+                }
+
+                var color = !ok ? pal.TextFaint : on ? pal.TextStrong : pal.ChipText;
+                TextOut(g, def.Label, _fChip, color,
+                    new RectangleF(box.Right + 6f, rect.Y, rect.Width - box.Width - 16f, rect.Height),
+                    ContentAlignment.MiddleLeft);
+            }
+        }
+
+        /// <summary>一行一个开关：左边标签，右边小胶囊。检查更新不是开关，整行就是个按钮。</summary>
+        private void DrawSwitch(Graphics g, Cell cell, Palette pal)
+        {
+            var rect = cell.Rect;
+            var lit = _hover == cell.Hit;
+
+            if (lit)
+            {
+                using var path = RoundedPath(RectangleF.Inflate(rect, 0f, 1f), 7f);
+                using var fill = new SolidBrush(Color.FromArgb(pal.Light ? 104 : 56, 255, 255, 255));
+                g.FillPath(fill, path);
+            }
+
+            var isButton = cell.Index == 3;
+            if (isButton)
+            {
+                TextOut(g, cell.Label, _fChip, lit ? pal.Accent : pal.CellText,
+                    rect, ContentAlignment.MiddleLeft);
+                // 右边一个箭头：不是开关，是个"点了就去做"的动作，别让人以为少画了个开关
+                TextOut(g, "›", _fChip, lit ? pal.Accent : pal.TextFaint,
+                    new RectangleF(rect.Right - 14f, rect.Y, 14f, rect.Height), ContentAlignment.MiddleRight);
+                return;
+            }
+
+            var on = SwitchState(cell.Index);
+            TextOut(g, cell.Label, _fChip, on ? pal.TextStrong : pal.TextBody,
+                new RectangleF(rect.X + 2f, rect.Y, rect.Width - 44f, rect.Height), ContentAlignment.MiddleLeft);
+
+            const float swW = 34f, swH = 18f;
+            var sw = new RectangleF(rect.Right - swW - 2f, rect.Y + (rect.Height - swH) / 2f, swW, swH);
+            DrawSmallSwitch(g, sw, on, lit, pal);
+        }
+
+        private bool SwitchState(int index) => index switch
+        {
+            0 => _main.IsTopMost,
+            1 => AutoStart.IsEnabled(),
+            2 => _main.IsBallMode,       // 只有真收成了托盘球才算"在托盘里"
+            _ => _main.Settings.AutoCleanEnabled
+        };
+
+        /// <summary>分段格：主题 / 穿透 / 任务栏共用一套画法。</summary>
+        private void DrawSeg(Graphics g, Cell cell, Palette pal)
+        {
+            var selected = SegSelected(cell);
+            var enabled = SegEnabled(cell);
+            var lit = enabled && _hover == cell.Hit;
+
+            DrawSurface(g, cell.Rect, 8f, pal, enabled && selected, lit, enabled);
+
+            var color = !enabled ? pal.TextFaint : selected ? pal.AccentText : pal.ChipText;
+            TextOut(g, cell.Text, _fChip, color, cell.Rect, ContentAlignment.MiddleCenter);
+        }
+
+        private bool SegSelected(Cell cell) => cell.Group switch
+        {
+            GroupTheme => Theme.Kind == (ThemeKind)cell.Index,
+            GroupPenetrate => AppSettings.PenetrateClamp(_main.Settings.PenetrateMode) == cell.Index,
+            _ => _main.Settings.TaskbarGlassMode == cell.Index
+        };
+
+        private bool SegEnabled(Cell cell) => cell.Group != GroupTaskbar || TaskbarGlass.Supported;
+
+        private void DrawPick(Graphics g, Cell cell, Palette pal)
+        {
+            var st = _main.Settings;
+            var selected = cell.Hit >= HitAutoMinBase
+                ? st.AutoCleanIntervalMin == MinSteps[cell.Index]
+                : st.AutoCleanPercent == PctSteps[cell.Index];
+            var lit = _hover == cell.Hit;
+
+            DrawSurface(g, cell.Rect, 7f, pal, selected, lit, true);
+            TextOut(g, cell.Text, _fChip, selected ? pal.AccentText : pal.ChipText,
+                cell.Rect, ContentAlignment.MiddleCenter);
+        }
+
+        /// <summary>横向滑条：低透明度在左。右侧跟一个百分比，拖的时候不用猜。</summary>
+        private void DrawSlider(Graphics g, Cell cell, Palette pal)
+        {
+            var track = TrackOf(cell.Rect);
+
+            using (var back = new SolidBrush(pal.Track))
+            using (var path = RoundedPath(track, track.Height / 2f))
+                g.FillPath(back, path);
+
+            var ratio = Num.Clamp((float)_main.Settings.Opacity, 0f, 1f);
+            var knobX = track.X + track.Width * ratio;
+
+            if (knobX - track.X > 0.6f)
+            {
+                using var accent = new SolidBrush(pal.Accent);
+                using var path = RoundedPath(new RectangleF(track.X, track.Y, knobX - track.X, track.Height), track.Height / 2f);
+                g.FillPath(accent, path);
+            }
+
+            var cy = track.Y + track.Height / 2f;
+            using (var knob = new SolidBrush(pal.AccentText))
+                g.FillEllipse(knob, knobX - 5f, cy - 5f, 10f, 10f);
+            using (var ring = new Pen(pal.Accent, 1.6f))
+                g.DrawEllipse(ring, knobX - 5f, cy - 5f, 10f, 10f);
+
+            TextOut(g, $"{(int)Math.Round(ratio * 100)}%", _fChip, pal.TextMuted,
+                new RectangleF(cell.Rect.Right - 36f, cell.Rect.Y, 36f, cell.Rect.Height),
+                ContentAlignment.MiddleRight);
+        }
+
+        private void DrawInfo(Graphics g, Cell cell, Palette pal, IslandData data)
+        {
             var mem = data.RamTotalGb > 0.1
                 ? $"物理内存 {data.RamUsedGb:0.0} / {data.RamTotalGb:0.0} GB"
                 : "物理内存 --";
             TextOut(g, $"{mem}　·　运行 {data.UptimeHours} 小时", _fChip, pal.TextMuted,
-                new RectangleF(PadX, InfoTop, ContentRight - PadX * 2f, InfoH), ContentAlignment.MiddleCenter);
+                cell.Rect, ContentAlignment.MiddleCenter);
+        }
 
-            DrawOpacityRail(g, pal);
+        /// <summary>
+        /// 统一的格子底：tint 有值就是"多选开着"的淡强调色；selected 是单选独占（实心强调色）；
+        /// 都没有时只有极淡的白 + 一根细边，悬停把白提亮。
+        /// 以前每个格子都是浮雕阴影，一屏十几个阴影互相打架，看着就是"按钮堆"。
+        /// </summary>
+        private static void DrawSurface(Graphics g, RectangleF rect, float radius, Palette pal,
+            bool selected, bool lit, bool enabled, Color? tint = null)
+        {
+            if (rect.Width <= 0.5f || rect.Height <= 0.5f) return;
 
-            // 版本号压在页脚正中：原来贴右下角会被圆角切掉半个字
-            TextOut(g, "v" + Updater.VersionText, _fVersion, pal.TextFaint,
-                new RectangleF(PadX, h - 17f, ContentRight - PadX * 2f, 12f), ContentAlignment.MiddleCenter);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using var path = RoundedPath(rect, radius);
+
+            if (selected)
+            {
+                using var fill = new SolidBrush(pal.Accent);
+                g.FillPath(fill, path);
+                if (lit)
+                {
+                    using var bright = new SolidBrush(Color.FromArgb(30, 255, 255, 255));
+                    g.FillPath(bright, path);
+                }
+            }
+            else if (tint.HasValue)
+            {
+                // 开着的那一格悬停也加深一档，不然多选格点了没反应的感觉
+                var tintA = lit ? (pal.Light ? 56 : 68) : (pal.Light ? 26 : 40);
+                using (var fill = new SolidBrush(Color.FromArgb(tintA, tint.Value)))
+                    g.FillPath(fill, path);
+            }
+            else if (enabled || lit)
+            {
+                // 悬停要"一眼看得出压上去了"：以前 lit 只比常态亮一档，实机上几乎看不出来。
+                // 现在常态更淡一档、悬停明显提亮，另外补一层更亮的描边
+                var alpha = !enabled ? 14 : lit ? (pal.Light ? 208 : 82) : (pal.Light ? 64 : 20);
+                using var fill = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255));
+                g.FillPath(fill, path);
+            }
+
+            var borderColor = selected
+                ? Color.FromArgb(70, pal.Accent)
+                : tint.HasValue
+                    ? Color.FromArgb(pal.Light ? 150 : 170, tint.Value)
+                    : Color.FromArgb(enabled ? (lit ? 205 : 38) : 22, lit ? pal.Accent : pal.Edge);
+            using var border = new Pen(borderColor, lit && !selected ? 1.4f : 1f);
+            g.DrawPath(border, path);
+        }
+
+        /// <summary>小胶囊开关（34×18），所有开关行共用。</summary>
+        private static void DrawSmallSwitch(Graphics g, RectangleF sw, bool on, bool lit, Palette pal)
+        {
+            if (lit)
+            {
+                using var ringPath = RoundedPath(RectangleF.Inflate(sw, 1.6f, 1.6f), sw.Height / 2f + 1.6f);
+                using var ring = new Pen(Color.FromArgb(150, pal.Accent), 1.4f);
+                g.DrawPath(ring, ringPath);
+            }
+
+            using (var path = RoundedPath(sw, sw.Height / 2f))
+            {
+                using (var fill = new SolidBrush(on ? pal.Accent : pal.SwitchOff))
+                    g.FillPath(fill, path);
+                using var border = new Pen(on ? Color.FromArgb(0, 0, 0, 0) : Color.FromArgb(110, pal.TextMuted), 1f);
+                g.DrawPath(border, path);
+            }
+
+            var knobR = sw.Height / 2f - 2f;
+            var knobX = on ? sw.Right - knobR - 2f : sw.Left + knobR + 2f;
+            using var knob = new SolidBrush(on ? pal.AccentText : Color.FromArgb(245, 255, 255, 255));
+            g.FillEllipse(knob, knobX - knobR, sw.Y + sw.Height / 2f - knobR, knobR * 2f, knobR * 2f);
+        }
+
+        // ---------- 鼠标 ----------
+
+        private int HitTest(Point location)
+        {
+            var s = DpiScale <= 0 ? 1f : DpiScale;
+            var point = new PointF(location.X / s, location.Y / s);
+
+            // 菜单开着的时候它压在最上面，先按它算
+            if (_subMenuAnchor != HitNone)
+            {
+                var menu = SubMenuRect();
+
+                // 锚点那一格没了（改布局、切主题重排）时 SubMenuRect 返回 Empty，
+                // 而 MenuItemRect 是"从菜单左上角往里加 Pad"算的，空矩形会算出一块
+                // 落在面板左上角 (8,8) 的隐形热区：看不见菜单，点一下却切了细项开关。
+                if (menu.Width <= 0f || menu.Height <= 0f)
+                {
+                    CloseSubMenu();
+                }
+                else
+                {
+                    for (var i = 0; i < _menuKeys.Count; i++)
+                    {
+                        var def = SysDeck.Core.Metrics.SubByKey(_menuKeys[i]);
+                        if (def == null || !def.Available()) continue;
+                        if (MenuItemRect(menu, _menuKeys.Count, i).Contains(point)) return HitSubMenuItemBase + i;
+                    }
+
+                    if (menu.Contains(point)) return HitNone;   // 落在菜单的空白处：既不点穿，也不高亮底下
+                }
+            }
+
+            foreach (var cell in _layout.Cells)
+            {
+                if (cell.Hit == HitNone) continue;
+                if (cell.Kind == CellKind.Seg && !SegEnabled(cell)) continue;   // Win10 上任务栏那排不算热区
+                if (cell.Kind == CellKind.Chip && !cell.Enabled) continue;     // 格子上标了不可用的（现在没有）不算热区
+
+                // 格子里右侧那一小截是下拉箭头，单独算一个热区
+                if (cell.Kind == CellKind.Chip && MenuKeys(cell.Index).Count > 0)
+                {
+                    var arrow = RectangleF.Inflate(ArrowZone(cell.Rect), 3f, 2f);
+                    if (arrow.Contains(point)) return HitSubMenuBase + cell.Index;
+                }
+
+                if (cell.Rect.Contains(point)) return cell.Hit;
+            }
+
+            return HitNone;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (_draggingSlider)
+            {
+                UpdateSlider(e.Location);
+                base.OnMouseMove(e);
+                return;
+            }
+
+            SetHover(HitTest(e.Location));
+            base.OnMouseMove(e);
+        }
+
+        /// <summary>
+        /// 悬停从来没这么"顺"过：高亮块单独一层、带 110ms 淡入淡出，鼠标扫过去是一串过渡而不是一格一格闪。
+        /// 静态内容不动，所以每一帧只有一次整窗重推 + 一块圆角，跑得动 60 帧。
+        /// </summary>
+        private void SetHover(int hit)
+        {
+            if (hit == _hover) return;
+
+            _hover = hit;
+            _hoverFading = _hoverShown != hit ? _hoverShown : HitNone;
+            _hoverShown = hit;
+            _hoverT = 0f;
+            _hoverAnimAt = Environment.TickCount;
+
+            if (!_hoverAnim.Enabled) _hoverAnim.Start();
+
+            // 只重推这一帧，不把静态层置脏：以前这里调 Redraw() → 每次鼠标掠过都重建二十来段文字，
+            // 半秒的"粘手"就是它。现在静态层原封不动，只叠高亮块，而且推图合并到下一帧。
+            RequestFrame();
+        }
+
+        private readonly Timer _frame;
+        private bool _frameQueued;
+
+        /// <summary>要一帧新画面。多次请求合并成一次推图。</summary>
+        private void RequestFrame()
+        {
+            if (_frameQueued || IsDisposed || _closing) return;
+            _frameQueued = true;
+            _frame.Start();
+        }
+
+        private int _hoverShown = HitNone;
+        private int _hoverFading = HitNone;
+        private float _hoverT;
+        private int _hoverAnimAt;
+        private readonly Timer _hoverAnim;
+
+        private void HoverAnimTick()
+        {
+            if (!Alive) { _hoverAnim.Stop(); return; }
+
+            var now = Environment.TickCount;
+            var dt = unchecked(now - _hoverAnimAt);
+            if (dt < 0) dt = 16;
+            _hoverAnimAt = now;
+
+            _hoverT += dt / 110f;
+            if (_hoverT >= 1f)
+            {
+                _hoverT = 1f;
+                _hoverFading = HitNone;
+                _hoverAnim.Stop();
+            }
+
+            RequestFrame();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            SetHover(HitNone);
+
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left) _press = HitTest(e.Location);
+
+            if (_press == HitSlider)
+            {
+                _draggingSlider = true;
+                _lastApply = 0;
+                UpdateSlider(e.Location);
+            }
+
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                if (_draggingSlider)
+                {
+                    _draggingSlider = false;
+                    _main.SetOpacity(_main.Settings.Opacity, true);   // 松手落定并写盘
+                    Redraw();
+                }
+                else
+                {
+                    var hit = HitTest(e.Location);
+
+                    // 按下和松开必须在同一格：防手滑从「退出」划到「内存优化」松手
+                    if (hit >= 0 && hit == _press) HandleClick(hit);
+                }
+            }
+
+            _press = HitNone;
+            base.OnMouseUp(e);
+        }
+
+        private void HandleClick(int hit)
+        {
+            if (hit == HitClose) { ClosePanel(); return; }
+
+            // 菜单开着：点里面对应项就勾掉/加上，点外面这一下就算"收起来"，不顺手触发底下的开关
+            if (_subMenuAnchor != HitNone)
+            {
+                if (hit >= HitSubMenuItemBase && hit < HitSubMenuItemBase + _menuKeys.Count)
+                {
+                    var key = _menuKeys[hit - HitSubMenuItemBase];
+                    var def = SysDeck.Core.Metrics.SubByKey(key);
+                    if (def != null && def.Available())
+                    {
+                        _main.SetDisplayOption(key, !def.Get(_main.Settings));
+                        Redraw();
+                    }
+                    return;
+                }
+
+                if (hit < HitSubMenuBase || hit >= HitSubMenuBase + _chips.Count)
+                {
+                    CloseSubMenu();
+                    return;
+                }
+            }
+
+            if (hit >= HitSubMenuBase && hit < HitSubMenuBase + _chips.Count)
+            {
+                OpenSubMenu(hit - HitSubMenuBase);
+                return;
+            }
+
+            if (hit >= HitChipBase && hit < HitChipBase + _chips.Count)
+            {
+                var chip = _chips[hit - HitChipBase];
+                chip.Set(!chip.Get());
+                Redraw();
+                return;
+            }
+
+            switch (hit)
+            {
+                case HitTopMost:
+                    _main.SetTopMost(!_main.IsTopMost);
+                    Redraw();
+                    return;
+                case HitAutoStart:
+                    _main.SetAutoStart(!AutoStart.IsEnabled());
+                    Redraw();
+                    return;
+                case HitToTray:
+                    ToggleToTray();
+                    return;
+                case HitCheckUpdate:
+                    // 收起面板再弹，免得浮在最上面挡提示窗
+                    ClosePanel();
+                    _main.CheckUpdates(true);
+                    return;
+                case HitSlider:
+                    return;
+            }
+
+            // 鼠标穿透：三档，写盘就生效（小长条每 30ms 现读一次档位，不用重启、不用重开面板）
+            if (hit >= HitPenetrateBase && hit < HitPenetrateBase + 3)
+            {
+                var st = _main.Settings;
+                st.PenetrateMode = hit - HitPenetrateBase;
+                st.Save();
+                Redraw();
+                return;
+            }
+
+            // 自动清理：开关 + 阈值 + 间隔，和内存优化页写的是同一组设置键
+            if (hit == HitAutoClean)
+            {
+                var st = _main.Settings;
+                st.AutoCleanEnabled = !st.AutoCleanEnabled;
+                st.Save();
+                Redraw();
+                return;
+            }
+
+            if (hit >= HitAutoPctBase && hit < HitAutoPctBase + PctSteps.Length)
+            {
+                var st = _main.Settings;
+                st.AutoCleanPercent = PctSteps[hit - HitAutoPctBase];
+                st.Save();
+                Redraw();
+                return;
+            }
+
+            if (hit >= HitAutoMinBase && hit < HitAutoMinBase + MinSteps.Length)
+            {
+                var st = _main.Settings;
+                st.AutoCleanIntervalMin = MinSteps[hit - HitAutoMinBase];
+                st.Save();
+                Redraw();
+                return;
+            }
+
+            if (hit >= HitThemeBase && hit < HitThemeBase + 3)
+            {
+                _main.SetTheme((ThemeKind)(hit - HitThemeBase));
+                Redraw();
+                return;
+            }
+
+            if (hit >= HitTaskbarBase && hit < HitTaskbarBase + 4)
+            {
+                if (!TaskbarGlass.Supported) return;   // 双保险：热区已经挡掉，这里再挡一次
+                _main.SetTaskbarGlass(hit - HitTaskbarBase);
+                Redraw();
+                return;
+            }
+
+            if (hit >= 0 && hit < ActionCount)
+            {
+                // 0 清缓存 / 1 内存优化 / 2 退出（退出自带二次确认窗）
+                ClosePanel();
+                _main.RunMiniAction(hit == 2 ? 5 : hit);
+            }
+        }
+
+        /// <summary>放至托盘：已经是托盘球就展开回来，否则收成球（长条状态点它就是"变成球"）。</summary>
+        private void ToggleToTray()
+        {
+            if (_main.IsBallMode)
+            {
+                _main.ToggleVisible();
+                return;
+            }
+
+            _main.CollapseToBall();
+            ClosePanel();
+        }
+
+        private void UpdateSlider(Point location)
+        {
+            var track = RectangleF.Empty;
+            foreach (var cell in _layout.Cells)
+                if (cell.Kind == CellKind.Slider) { track = TrackOf(cell.Rect); break; }
+            if (track.Width <= 1f) return;
+
+            var s = DpiScale <= 0 ? 1f : DpiScale;
+            var x = location.X / s;
+
+            // 横向滑条：往右拖变不透明
+            var ratio = Num.Clamp((x - track.X) / track.Width, 0f, 1f);
+
+            _main.ApplyOpacityValue(ratio);
+            var now = Num.TickMs;
+
+            // 滑块跟手：最多每 12ms 重画一次；主窗用 30ms 补一帧即可
+            if (now - _lastApply >= 12)
+            {
+                _lastApply = now;
+                Redraw();
+                _main.RefreshOpacityFrame();
+            }
+        }
+
+        /// <summary>点面板自己、或者点回小长条，都不算"点外面"。</summary>
+        private bool ClickIsInside(Point screen)
+        {
+            if (Bounds.Contains(screen)) return true;
+            return _main.MiniBounds is Rectangle mini && mini.Contains(screen);
+        }
+
+        /// <summary>这一下按在别处了吗；是就把面板关掉。轮询和自检都走这一条。</summary>
+        internal bool CloseIfPressedOutside()
+        {
+            if (ClickIsInside(Cursor.Position)) return false;
+            ClosePanel();
+            return true;
         }
 
         /// <summary>
         /// 浮雕卡片：底下垫一层浅影、面上铺一道上亮下暗的渐变、顶边提一笔高光、底边压一道暗线。
-        /// 一眼就能看出"这里是能点的"，又不至于像贴了块实心底色。
+        /// 主窗那边还在用（设置页内部改成平面格子了，但主窗的按钮还是这个质感）。
         /// </summary>
         internal static void DrawEmboss(Graphics g, RectangleF rect, float radius, Palette pal,
             bool lit, bool active = true, Color? accent = null)
@@ -498,554 +1765,6 @@ namespace SysDeck.UI
                 (int)Math.Round(a.R + (b.R - a.R) * k),
                 (int)Math.Round(a.G + (b.G - a.G) * k),
                 (int)Math.Round(a.B + (b.B - a.B) * k));
-        }
-
-        private static void DrawDivider(Graphics g, float y, Palette pal)
-        {
-            using var line = new Pen(pal.Divider, 1f);
-            g.DrawLine(line, PadX, y, ContentRight - PadX, y);
-        }
-
-        private void DrawAction(Graphics g, int index, Palette pal)
-        {
-            var rect = ActionRect(index);
-            var lit = index == _hover;
-
-            DrawEmboss(g, rect, 9f, pal, lit, true);
-
-            var iconColor = Color.FromArgb(lit ? 255 : 226, pal.CellIcon);
-            var textColor = Color.FromArgb(lit ? 255 : 240, pal.CellText);
-
-            const float iconSize = 24f;
-            var icon = new RectangleF(rect.X + (rect.Width - iconSize) / 2f, rect.Y + 7f, iconSize, iconSize);
-            Glyph.Draw(g, GlyphFor(index), icon, iconColor, 1.5f);
-
-            TextOut(g, ActionLabels[index], _fAction, textColor,
-                new RectangleF(rect.X, rect.Y + 33f, rect.Width, 15f), ContentAlignment.MiddleCenter);
-        }
-
-        /// <summary>
-        /// 设置区的一格：0 置顶 / 1 开机自启 / 2 放至托盘 是小开关（整格可点，开关在右边），
-        /// 3 检查更新是按钮（整格可点，文字居中）。
-        /// </summary>
-        private void DrawSettingCell(Graphics g, int index, Palette pal)
-        {
-            var rect = SettingCellRect(index);
-            var lit = _hover == SettingHit(index);
-
-            DrawEmboss(g, rect, 8f, pal, lit, true);
-
-            if (index == 3)
-            {
-                TextOut(g, "检查更新", _fChip, lit ? pal.AccentText : pal.CellText,
-                    new RectangleF(rect.X, rect.Y, rect.Width, rect.Height), ContentAlignment.MiddleCenter);
-                return;
-            }
-
-            var on = index switch
-            {
-                0 => _main.IsTopMost,
-                1 => AutoStart.IsEnabled(),
-                _ => _main.IsBallMode         // 只有真收成了托盘球才算"在托盘里"
-            };
-
-            var text = index switch
-            {
-                0 => "置顶",
-                1 => "开机自启",
-                _ => "放至托盘"
-            };
-
-            TextOut(g, text, _fChip, on ? pal.CellText : Color.FromArgb(205, pal.CellText),
-                new RectangleF(rect.X + 10f, rect.Y, rect.Width - 56f, rect.Height), ContentAlignment.MiddleLeft);
-
-            // 小开关：32×17，比设置页原来那条 38×20 收一号，好塞进两列
-            const float swW = 32f, swH = 17f;
-            var sw = new RectangleF(rect.Right - 9f - swW, rect.Y + (rect.Height - swH) / 2f, swW, swH);
-            DrawSmallSwitch(g, sw, on, lit, pal);
-        }
-
-        private static int SettingHit(int index) => index switch
-        {
-            0 => HitTopMost,
-            1 => HitAutoStart,
-            2 => HitToTray,
-            _ => HitCheckUpdate
-        };
-
-        private void DrawChip(Graphics g, int index, Palette pal)
-        {
-            var rect = _chipRects[index];
-            var on = _chips[index].Get();
-            var lit = _hover == HitChipBase + index;
-
-            DrawEmboss(g, rect, 8f, pal, lit, true);
-
-            // 左边一个小方块：勾上就填强调色
-            var box = new RectangleF(rect.X + 7f, rect.Y + (rect.Height - 13f) / 2f, 13f, 13f);
-            using (var path = RoundedPath(box, 4f))
-            {
-                using (var fill = new SolidBrush(on ? pal.Accent : Color.FromArgb(0, 0, 0, 0)))
-                    g.FillPath(fill, path);
-                using var border = new Pen(on ? pal.Accent : Color.FromArgb(150, pal.TextMuted), 1.1f);
-                g.DrawPath(border, path);
-            }
-
-            if (on)
-            {
-                using var pen = new Pen(pal.AccentText, 1.5f)
-                {
-                    StartCap = LineCap.Round,
-                    EndCap = LineCap.Round
-                };
-                g.DrawLine(pen, box.X + 3.1f, box.Y + 6.9f, box.X + 5.7f, box.Y + 9.6f);
-                g.DrawLine(pen, box.X + 5.7f, box.Y + 9.6f, box.X + 10f, box.Y + 3.5f);
-            }
-
-            TextOut(g, _chips[index].Text, _fChip, on ? pal.ChipText : Color.FromArgb(190, pal.ChipText),
-                new RectangleF(rect.X + 24f, rect.Y, rect.Width - 28f, rect.Height), ContentAlignment.MiddleLeft);
-        }
-
-        private void DrawSegments(Graphics g, Palette pal)
-        {
-            for (var i = 0; i < 3; i++)
-            {
-                var rect = _segRects[i];
-                var kind = (ThemeKind)i;
-                var selected = Theme.Kind == kind;
-                var lit = _hover == HitThemeBase + i;
-
-                DrawEmboss(g, rect, 8f, pal, lit, true, selected ? pal.Accent : (Color?)null);
-
-                // 文字整体（色点 + 名称）在格子里居中，别贴着左边
-                var name = Theme.NameOf(kind);
-                var textW = g.MeasureString(name, _fChip, PointF.Empty, StringFormat.GenericTypographic).Width;
-                const float dotSize = 8f;
-                const float gap = 6f;
-                var startX = rect.X + (rect.Width - (dotSize + gap + textW)) / 2f;
-
-                // 每个主题左边点一个小圆：直观看到这套主题的主色
-                var dot = new RectangleF(startX, rect.Y + rect.Height / 2f - dotSize / 2f, dotSize, dotSize);
-                var dotColor = i switch
-                {
-                    1 => Color.FromArgb(255, 168, 72),
-                    2 => Color.FromArgb(198, 116, 74),
-                    _ => Color.FromArgb(46, 122, 224)
-                };
-                using (var d = new SolidBrush(dotColor))
-                    g.FillEllipse(d, dot);
-
-                TextOut(g, name, _fChip, selected ? pal.AccentText : pal.ChipText,
-                    new RectangleF(startX + dotSize + gap, rect.Y, textW + 2f, rect.Height), ContentAlignment.MiddleLeft);
-            }
-        }
-
-        /// <summary>任务栏外观：四格分段（关 / 全透明 / 模糊 / 亚克力）。Win10 上整排灰掉不可点。</summary>
-        private void DrawTaskbarSegments(Graphics g, Palette pal)
-        {
-            var supported = TaskbarGlass.Supported;
-            var current = _main.Settings.TaskbarGlassMode;
-            for (var i = 0; i < 4; i++)
-            {
-                var rect = _tbSegRects[i];
-                var selected = supported && current == i;
-                var lit = supported && _hover == HitTaskbarBase + i;
-
-                DrawEmboss(g, rect, 8f, pal, lit, supported, selected ? pal.Accent : (Color?)null);
-
-                var textColor = !supported ? pal.TextFaint : selected ? pal.AccentText : pal.ChipText;
-                TextOut(g, TaskbarGlass.NameOf(i), _fChip, textColor, rect, ContentAlignment.MiddleCenter);
-            }
-        }
-
-        /// <summary>鼠标穿透：三格分段（全程关闭 / 全程开启 / 智能穿透）。</summary>
-        private void DrawPenetrateSegments(Graphics g, Palette pal)
-        {
-            var current = AppSettings.PenetrateClamp(_main.Settings.PenetrateMode);
-            for (var i = 0; i < 3; i++)
-            {
-                var rect = PtSegRect(i);
-                var selected = current == i;
-                var lit = _hover == HitPenetrateBase + i;
-
-                DrawEmboss(g, rect, 8f, pal, lit, true, selected ? pal.Accent : (Color?)null);
-                TextOut(g, AppSettings.PenetrateName(i), _fChip,
-                    selected ? pal.AccentText : pal.ChipText, rect, ContentAlignment.MiddleCenter);
-            }
-        }
-
-        /// <summary>三格等宽，中间留 6px；直接算不缓存，改高改宽都不怕。</summary>
-        private static RectangleF PtSegRect(int index)
-        {
-            const float gap = 6f;
-            var w = (ContentRight - PadX * 2f - gap * 2f) / 3f;
-            return new RectangleF(PadX + index * (w + gap), PtSegTop, w, PtSegH);
-        }
-
-        /// <summary>档位右边那句小字：让人一眼看出这档到底什么意思、要改去哪儿改。</summary>
-        private static string PtHint(int mode) => mode switch
-        {
-            1 => "全程穿透，更改去托盘图标右键",
-            2 => "悬停时智能判断",
-            _ => "小长条鼠标穿透关闭"
-        };
-
-        /// <summary>右侧竖排栏：透明度滑条（低在下、高在上）+ 竖着写的说明字。</summary>
-        private void DrawOpacityRail(Graphics g, Palette pal)
-        {
-            var track = RailTrack;
-
-            using (var back = new SolidBrush(pal.Track))
-            using (var path = RoundedPath(track, track.Width / 2f))
-                g.FillPath(back, path);
-
-            // 滑条只调底板：0% 全透（只剩文字和按钮）/ 100% 实心
-            var ratio = Num.Clamp((float)_main.Settings.Opacity, 0f, 1f);
-            var knobY = track.Bottom - track.Height * ratio;
-
-            // 已选中的那一段：从圆钮铺到底
-            if (track.Bottom - knobY > 0.6f)
-            {
-                using var accent = new SolidBrush(pal.Accent);
-                using var path = RoundedPath(
-                    new RectangleF(track.X, knobY, track.Width, track.Bottom - knobY), track.Width / 2f);
-                g.FillPath(accent, path);
-            }
-
-            var cx = track.X + track.Width / 2f;
-            using (var knob = new SolidBrush(pal.AccentText))
-                g.FillEllipse(knob, cx - 5.2f, knobY - 5.2f, 10.4f, 10.4f);
-            using (var ring = new Pen(pal.Accent, 1.6f))
-                g.DrawEllipse(ring, cx - 5.2f, knobY - 5.2f, 10.4f, 10.4f);
-
-            // 竖写的字：一个字一个字正着往下摞（不旋转），整体按滑条高度居中
-            DrawVerticalCaption(g, $"底板 {(int)Math.Round(_main.Settings.Opacity * 100)}%",
-                WidthLogical - 14f, pal);
-        }
-
-        /// <summary>
-        /// 竖排说明字：逐字正着从上往下排（不是把整行旋转过去），
-        /// 整摞按滑条上下中点垂直居中；空格只占一格位置不画。
-        /// </summary>
-        private void DrawVerticalCaption(Graphics g, string text, float cx, Palette pal)
-        {
-            const float step = 13f;
-            const float cellH = 11f;
-
-            var total = text.Length * step;
-            var startY = (RailTop + RailBottom) / 2f - total / 2f;
-
-            for (var i = 0; i < text.Length; i++)
-            {
-                if (text[i] == ' ') continue;
-
-                TextOut(g, text[i].ToString(), _fSection, pal.TextMuted,
-                    new RectangleF(cx - 8f, startY + i * step, 16f, cellH),
-                    ContentAlignment.MiddleCenter);
-            }
-        }
-
-        /// <summary>小胶囊开关（32×17），设置格子和自动清理标题行共用。</summary>
-        private static void DrawSmallSwitch(Graphics g, RectangleF sw, bool on, bool lit, Palette pal)
-        {
-            if (lit)
-            {
-                using var ringPath = RoundedPath(RectangleF.Inflate(sw, 1.6f, 1.6f), sw.Height / 2f + 1.6f);
-                using var ring = new Pen(Color.FromArgb(150, pal.Accent), 1.4f);
-                g.DrawPath(ring, ringPath);
-            }
-
-            using (var path = RoundedPath(sw, sw.Height / 2f))
-            {
-                using (var fill = new SolidBrush(on ? pal.Accent : pal.SwitchOff))
-                    g.FillPath(fill, path);
-                using var border = new Pen(on ? Color.FromArgb(0, 0, 0, 0) : Color.FromArgb(120, pal.TextMuted), 1f);
-                g.DrawPath(border, path);
-            }
-
-            var knobR = sw.Height / 2f - 2f;
-            var knobX = on ? sw.Right - knobR - 2f : sw.Left + knobR + 2f;
-            using var knob = new SolidBrush(on ? pal.AccentText : Color.FromArgb(245, 255, 255, 255));
-            g.FillEllipse(knob, knobX - knobR, sw.Y + sw.Height / 2f - knobR, knobR * 2f, knobR * 2f);
-        }
-
-        /// <summary>自动清理区：标题 + 开关、阈值三选一、间隔三选一。</summary>
-        private void DrawAutoClean(Graphics g, Palette pal)
-        {
-            var st = _main.Settings;
-
-            TextOut(g, "自动清理", _fSection, pal.TextMuted, new RectangleF(PadX, AutoTitleTop, 120f, 14f));
-
-            // 开关右边给一句当前策略，不用点开就知道现在是"90% / 每 30 分钟"
-            var hint = st.AutoCleanEnabled ? $"{st.AutoCleanPercent}% · 每 {st.AutoCleanIntervalMin} 分" : "已关闭";
-            TextOut(g, hint, _fSection, pal.TextFaint,
-                new RectangleF(PadX + 64f, AutoTitleTop, ContentRight - PadX - 32f - PadX - 68f, 14f),
-                ContentAlignment.MiddleRight);
-
-            DrawSmallSwitch(g, AutoSwitchRect, st.AutoCleanEnabled, _hover == HitAutoClean, pal);
-
-            TextOut(g, "内存 ≥", _fChip, pal.TextMuted, new RectangleF(PadX, AutoPctTop, AutoLabelW, AutoChipH));
-            for (var i = 0; i < PctSteps.Length; i++)
-                DrawPick(g, AutoChipRect(AutoPctTop, i), $"{PctSteps[i]}%",
-                    st.AutoCleanPercent == PctSteps[i], _hover == HitAutoPctBase + i, pal);
-
-            TextOut(g, "间隔", _fChip, pal.TextMuted, new RectangleF(PadX, AutoMinTop, AutoLabelW, AutoChipH));
-            for (var i = 0; i < MinSteps.Length; i++)
-                DrawPick(g, AutoChipRect(AutoMinTop, i), $"{MinSteps[i]} 分",
-                    st.AutoCleanIntervalMin == MinSteps[i], _hover == HitAutoMinBase + i, pal);
-        }
-
-        /// <summary>单选小块：选中填强调色，和外观那三个主题块同一套画法。</summary>
-        private void DrawPick(Graphics g, RectangleF rect, string text, bool selected, bool lit, Palette pal)
-        {
-            DrawEmboss(g, rect, 7f, pal, lit, true, selected ? pal.Accent : (Color?)null);
-            TextOut(g, text, _fChip, selected ? pal.AccentText : pal.ChipText,
-                new RectangleF(rect.X, rect.Y, rect.Width, rect.Height), ContentAlignment.MiddleCenter);
-        }
-
-        // ---------- 鼠标 ----------
-
-        private int HitTest(Point location)
-        {
-            var s = DpiScale <= 0 ? 1f : DpiScale;
-            var point = new PointF(location.X / s, location.Y / s);
-
-            if (CloseRect(WidthLogical).Contains(point)) return HitClose;
-            for (var i = 0; i < ActionCount; i++)
-                if (ActionRect(i).Contains(point)) return i;
-            for (var i = 0; i < _chips.Count; i++)
-                if (_chipRects[i].Contains(point)) return HitChipBase + i;
-            // 设置四项整格都是热区（小开关、检查更新按钮都在格子里）
-            for (var i = 0; i < 4; i++)
-                if (SettingCellRect(i).Contains(point)) return SettingHit(i);
-            for (var i = 0; i < 3; i++)
-                if (_segRects[i].Contains(point)) return HitThemeBase + i;
-            // 任务栏四档：不支持的机器上直接不算热区（不亮、不出现手形、点了也没反应）
-            if (TaskbarGlass.Supported)
-                for (var i = 0; i < 4; i++)
-                    if (_tbSegRects[i].Contains(point)) return HitTaskbarBase + i;
-
-            // 鼠标穿透三档
-            for (var i = 0; i < 3; i++)
-                if (PtSegRect(i).Contains(point)) return HitPenetrateBase + i;
-
-            // 自动清理：开关 + 阈值/间隔各三块
-            if (AutoSwitchRect.Contains(point)) return HitAutoClean;
-            for (var i = 0; i < PctSteps.Length; i++)
-                if (AutoChipRect(AutoPctTop, i).Contains(point)) return HitAutoPctBase + i;
-            for (var i = 0; i < MinSteps.Length; i++)
-                if (AutoChipRect(AutoMinTop, i).Contains(point)) return HitAutoMinBase + i;
-
-            // 竖滑条：热区左右各放宽 8px，好按
-            var track = RailTrack;
-            if (new RectangleF(track.X - 8f, track.Y - 8f, track.Width + 16f, track.Height + 16f).Contains(point))
-                return HitSlider;
-
-            return HitNone;
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            if (_draggingSlider)
-            {
-                UpdateSlider(e.Location);
-                base.OnMouseMove(e);
-                return;
-            }
-
-            var hit = HitTest(e.Location);
-            if (hit != _hover)
-            {
-                _hover = hit;
-                Render();
-            }
-
-            base.OnMouseMove(e);
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            if (_hover != HitNone)
-            {
-                _hover = HitNone;
-                Render();
-            }
-
-            base.OnMouseLeave(e);
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            if (e.Button == MouseButtons.Left) _press = HitTest(e.Location);
-
-            if (_press == HitSlider)
-            {
-                _draggingSlider = true;
-                _lastApply = 0;
-                UpdateSlider(e.Location);
-            }
-
-            base.OnMouseDown(e);
-        }
-
-        protected override void OnMouseUp(MouseEventArgs e)
-        {
-            if (e.Button == MouseButtons.Left)
-            {
-                if (_draggingSlider)
-                {
-                    _draggingSlider = false;
-                    _main.SetOpacity(_main.Settings.Opacity, true);   // 松手落定并写盘
-                    Render();
-                }
-                else
-                {
-                    var hit = HitTest(e.Location);
-
-                    // 按下和松开必须在同一格：防手滑从「退出」划到「内存优化」松手
-                    if (hit >= 0 && hit == _press) HandleClick(hit);
-                }
-            }
-
-            _press = HitNone;
-            base.OnMouseUp(e);
-        }
-
-        private void HandleClick(int hit)
-        {
-            if (hit == HitClose) { ClosePanel(); return; }
-
-            if (hit >= HitChipBase && hit < HitChipBase + _chips.Count)
-            {
-                var chip = _chips[hit - HitChipBase];
-                chip.Set(!chip.Get());
-                Render();
-                return;
-            }
-
-            switch (hit)
-            {
-                case HitTopMost:
-                    _main.SetTopMost(!_main.IsTopMost);
-                    Render();
-                    return;
-                case HitAutoStart:
-                    _main.SetAutoStart(!AutoStart.IsEnabled());
-                    Render();
-                    return;
-                case HitToTray:
-                    ToggleToTray();
-                    return;
-                case HitCheckUpdate:
-                    // 收起面板再弹，免得浮在最上面挡提示窗
-                    ClosePanel();
-                    _main.CheckUpdates(true);
-                    return;
-                case HitSlider:
-                    return;
-            }
-
-            // 鼠标穿透：三档，写盘就生效（小长条每 30ms 现读一次档位，不用重启、不用重开面板）
-            if (hit >= HitPenetrateBase && hit < HitPenetrateBase + 3)
-            {
-                var st = _main.Settings;
-                st.PenetrateMode = hit - HitPenetrateBase;
-                st.Save();
-                Render();
-                return;
-            }
-
-            // 自动清理：开关 + 阈值 + 间隔，和内存优化页写的是同一组设置键
-            if (hit == HitAutoClean)
-            {
-                var st = _main.Settings;
-                st.AutoCleanEnabled = !st.AutoCleanEnabled;
-                st.Save();
-                Render();
-                return;
-            }
-
-            if (hit >= HitAutoPctBase && hit < HitAutoPctBase + PctSteps.Length)
-            {
-                var st = _main.Settings;
-                st.AutoCleanPercent = PctSteps[hit - HitAutoPctBase];
-                st.Save();
-                Render();
-                return;
-            }
-
-            if (hit >= HitAutoMinBase && hit < HitAutoMinBase + MinSteps.Length)
-            {
-                var st = _main.Settings;
-                st.AutoCleanIntervalMin = MinSteps[hit - HitAutoMinBase];
-                st.Save();
-                Render();
-                return;
-            }
-
-            if (hit >= HitThemeBase && hit < HitThemeBase + 3)
-            {
-                _main.SetTheme((ThemeKind)(hit - HitThemeBase));
-                Render();
-                return;
-            }
-
-            if (hit >= HitTaskbarBase && hit < HitTaskbarBase + 4)
-            {
-                if (!TaskbarGlass.Supported) return;   // 双保险：热区已经挡掉，这里再挡一次
-                _main.SetTaskbarGlass(hit - HitTaskbarBase);
-                Render();
-                return;
-            }
-
-            if (hit >= 0 && hit < ActionCount)
-            {
-                // 0 清缓存 / 1 内存优化 / 2 退出（退出自带二次确认窗）
-                ClosePanel();
-                _main.RunMiniAction(hit == 2 ? 5 : hit);
-            }
-        }
-
-        /// <summary>放至托盘：已经是托盘球就展开回来，否则收成球（长条状态点它就是"变成球"）。</summary>
-        private void ToggleToTray()
-        {
-            if (_main.IsBallMode)
-            {
-                _main.ToggleVisible();
-                return;
-            }
-
-            _main.CollapseToBall();
-            ClosePanel();
-        }
-
-        private void UpdateSlider(Point location)
-        {
-            var track = RailTrack;
-            var s = DpiScale <= 0 ? 1f : DpiScale;
-            var y = location.Y / s;
-
-            // 竖滑条：往上拖变不透明，往下拖变透
-            var ratio = Num.Clamp((track.Bottom - y) / track.Height, 0f, 1f);
-
-            _main.ApplyOpacityValue(ratio);
-            var now = Num.TickMs;
-
-            // 滑块跟手：最多每 12ms 重画一次；主窗用 30ms 补一帧即可
-            if (now - _lastApply >= 12)
-            {
-                _lastApply = now;
-                Render();
-                _main.RefreshOpacityFrame();
-            }
-        }
-
-        /// <summary>重排所有热区（窗口尺寸变了或首次显示时调一次）。</summary>
-        internal void Relayout()
-        {
-            for (var i = 0; i < _chips.Count; i++) _chipRects[i] = ChipRect(i);
-            for (var i = 0; i < 3; i++) _segRects[i] = SegRect(i);
-            for (var i = 0; i < 4; i++) _tbSegRects[i] = TbSegRect(i);
         }
     }
 }

@@ -49,6 +49,12 @@ namespace SysDeck.Core
         public float VramUsedMb { get; private set; }
         public float VramTotalMb { get; private set; }
 
+        /// <summary>
+        /// 有没有认出独立/集成显卡。N 卡之外全靠 LHM 自己那套后端（A 卡走它的 ADL），
+        /// 设置页拿这个决定"频率/功耗"能不能勾，不然 A 卡用户看见永远是灰的。
+        /// </summary>
+        public static bool GpuDetected { get; private set; }
+
         public float RamUsedGb { get; private set; }
         public float RamTotalGb { get; private set; }
         public float RamLoadPct { get; private set; }
@@ -95,18 +101,21 @@ namespace SysDeck.Core
                     }
                 }
             }
-            catch (AccessViolationException)
+            catch (AccessViolationException ex)
             {
-                // 驱动侧访问违例，退化运行：界面先只显示不依赖驱动的快速读数
+                // 驱动侧访问违例，退化运行：界面先只显示不依赖驱动的快速读数。
+                // 这条必须留痕：用户反馈"温度/频率一直是 --"时，八成就是这里的驱动没开起来。
+                Diag.Write("传感器驱动访问违例，退化为快速读数：" + ex.Message);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 // 同上，LHM 自己抛的异常也不该阻断启动
+                Diag.Write("传感器初始化失败，退化为快速读数：" + ex.Message);
             }
 
             try { Refresh(); }
-            catch (AccessViolationException) { }
-            catch (Exception) { }
+            catch (AccessViolationException ex) { Diag.Write("首次刷新访问违例：" + ex.Message); }
+            catch (Exception ex) { Diag.Write("首次刷新失败：" + ex.Message); }
 
             IsReady = _cpu != null;
             _ = _vram; // 预留：后续版本用于显示虚拟内存
@@ -209,10 +218,20 @@ namespace SysDeck.Core
             GpuLoad = Read(_gpu, SensorType.Load, "GPU Core");
             GpuTemp = Read(_gpu, SensorType.Temperature, "GPU Core");
             GpuHotspot = Read(_gpu, SensorType.Temperature, "GPU Hot Spot");
-            GpuPowerW = Read(_gpu, SensorType.Power, "GPU Package");
-            GpuClockMhz = Read(_gpu, SensorType.Clock, "GPU Core");
+            // 功耗/频率在不同卡不同驱动里 sensor 名字不一样（N 卡叫 GPU Package，
+            // A 卡有时叫 GPU Power，核显又是另一套），按顺序试，谁先给值用谁。
+            GpuPowerW = FirstNonZero(
+                Read(_gpu, SensorType.Power, "GPU Package"),
+                Read(_gpu, SensorType.Power, "GPU Power"),
+                Read(_gpu, SensorType.Power, "GPU Core"),
+                Read(_gpu, SensorType.Power, "Package"));
+            GpuClockMhz = FirstNonZero(
+                Read(_gpu, SensorType.Clock, "GPU Core"),
+                Read(_gpu, SensorType.Clock, "GPU Clock"));
             VramUsedMb = Read(_gpu, SensorType.SmallData, "GPU Memory Used");
             VramTotalMb = Read(_gpu, SensorType.SmallData, "GPU Memory Total");
+
+            GpuDetected = _gpu != null;
         }
 
         private void EnterCpuCooldown()

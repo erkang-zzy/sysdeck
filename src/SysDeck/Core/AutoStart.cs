@@ -22,10 +22,33 @@ namespace SysDeck.Core
         private static string Launcher => Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SysDeck", "start-sysdeck.cmd");
 
-        public static bool IsEnabled() => Run("/query", "/tn", TaskName) == 0;
+        /// <summary>
+        /// 自检沙箱：只在本进程里改一个标记文件，绝不碰真的计划任务。
+        /// 自检要验"开了能查到、关了能清掉"这套逻辑，可真的去 schtasks 会被安全软件拦一个弹窗
+        /// （360 这种会直接问用户"要不要允许创建计划任务"），跑回归的人每次都得点一次。
+        /// </summary>
+        internal static bool Sandbox;
+
+        private static string SandboxMarker => Path.Combine(Path.GetTempPath(), "sysdeck-autostart-sandbox.txt");
+
+        public static bool IsEnabled() => Sandbox ? File.Exists(SandboxMarker) : Run("/query", "/tn", TaskName) == 0;
 
         public static bool Enable(string exePath)
         {
+            if (Sandbox)
+            {
+                try
+                {
+                    File.WriteAllText(SandboxMarker, exePath ?? string.Empty);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    LastError = "沙箱写标记失败：" + ex.Message;
+                    return false;
+                }
+            }
+
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(Launcher)!);
@@ -44,6 +67,12 @@ namespace SysDeck.Core
 
         public static bool Disable()
         {
+            if (Sandbox)
+            {
+                try { if (File.Exists(SandboxMarker)) File.Delete(SandboxMarker); } catch { }
+                return !File.Exists(SandboxMarker);
+            }
+
             var ok = true;
             if (IsEnabled()) ok = Run("/delete", "/tn", TaskName, "/f") == 0;
             try { if (File.Exists(Launcher)) File.Delete(Launcher); } catch { }
@@ -77,8 +106,22 @@ namespace SysDeck.Core
                 }
 
                 using var process = Process.Start(info)!;
-                var output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
-                process.WaitForExit();
+
+                // stdout/stderr 一起读（顺序读会互锁），并且给个死线：
+                // schtasks 在任务计划服务抽风时会一直不返回，它跑在开机自启路径上，
+                // 没有超时就是"开机后卡住没反应"。
+                var stdout = process.StandardOutput.ReadToEndAsync();
+                var stderr = process.StandardError.ReadToEndAsync();
+
+                if (!process.WaitForExit(5000))
+                {
+                    try { process.Kill(); } catch { }
+                    LastError = "schtasks 超时";
+                    Diag.Write("schtasks 超时：" + string.Join(" ", arguments));
+                    return -1;
+                }
+
+                var output = stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult();
 
                 LastError = process.ExitCode == 0 ? string.Empty : output.Trim();
                 return process.ExitCode;

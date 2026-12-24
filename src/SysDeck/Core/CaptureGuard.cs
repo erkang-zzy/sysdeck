@@ -51,6 +51,39 @@ namespace SysDeck.Core
         /// </summary>
         private static readonly uint SelfPid = (uint)Process.GetCurrentProcess().Id;
 
+        /// <summary>
+        /// pid → 进程名。遮罩窗口一般会停在那儿好几秒，缓存 5 秒完全够，
+        /// 省掉每秒几次 GetProcessById（对系统级进程还要多绕一圈权限判断）。
+        /// </summary>
+        private static readonly Dictionary<uint, (string Name, int At)> NameCache = new();
+        private static readonly object NameGate = new();
+
+        private static string ProcessNameOf(uint pid)
+        {
+            var now = Environment.TickCount;
+            lock (NameGate)
+            {
+                if (NameCache.TryGetValue(pid, out var hit) && now - hit.At < 5000) return hit.Name;
+            }
+
+            var name = string.Empty;
+            try
+            {
+                // 用 using 放掉：GetProcessById 每调一次都持一个进程句柄，攒着就是句柄泄漏
+                using var proc = Process.GetProcessById((int)pid);
+                name = proc.ProcessName;
+            }
+            catch { }
+
+            lock (NameGate)
+            {
+                if (NameCache.Count > 256) NameCache.Clear();   // 挂一天也不会无限长
+                NameCache[pid] = (name, now);
+            }
+
+            return name;
+        }
+
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
         [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
@@ -130,14 +163,7 @@ namespace SysDeck.Core
                 var cls = new StringBuilder(256);
                 GetClassName(hwnd, cls, cls.Capacity);
 
-                string name = string.Empty;
-                try
-                {
-                    // 用 using 放掉：GetProcessById 每调一次都持一个进程句柄，攒着就是句柄泄漏
-                    using var proc = Process.GetProcessById((int)pid);
-                    name = proc.ProcessName;
-                }
-                catch { }
+                var name = ProcessNameOf(pid);
 
                 if (LooksLikeOverlay(
                         hasCaption: (style & WsCaption) != 0,

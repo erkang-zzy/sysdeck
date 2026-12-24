@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -396,10 +396,11 @@ namespace SysDeck.UI
         }
 
         /// <summary>
-        /// 本窗实际使用的底板 alpha。默认跟全局一致；
-        /// 小长条覆盖它，这样设置里的透明度只影响长条，别的页面不受牵动。
+        /// 本窗实际使用的底板 alpha。默认是一块不透明的磨砂板：
+        /// 设置页、内存页、详情页这些都要"看得见自己、不看见桌面"，透过去会跟壁纸花纹打架。
+        /// 只有小长条覆盖它——「透明度」那张滑条只管长条，别的页面不跟着掉。
         /// </summary>
-        protected virtual int Alpha => _globalAlpha;
+        protected virtual int Alpha => 255;
 
         private const float MinZoom = 0.8f;
         private const float MaxZoom = 1.6f;
@@ -656,7 +657,8 @@ namespace SysDeck.UI
                 // 某一帧画崩了（比如尺寸算成 0、GDI+ 参数非法）不能往外抛：
                 // 动画是 async 链，异常一冒泡整条链就断在半路，屏幕就定格成残影、_animating 也永远卡 true。
                 System.Diagnostics.Debug.WriteLine("SysDeck.Render: " + ex);
-                Acrylic.PushDiag($"Render 异常 窗口={Width}x{Height} : {ex.GetType().Name} {ex.Message}");
+                Acrylic.PushDiag("Render 异常 窗口=" + Width + "x" + Height + " : " + ex.GetType().Name + " " +
+                                 ex.Message + Environment.NewLine + ex.StackTrace);
             }
         }
 
@@ -683,11 +685,14 @@ namespace SysDeck.UI
 
         /// <summary>
         /// 按尺寸复用位图：动画每帧尺寸都不同，如果每帧新 new 一张，
-        /// 一次收起/展开要丢掉十几张 0.4MB 的位图，GC 一压上来就掉帧。
-        /// 上限只留 4 张：440×682 的面板一张就 1.2MB，留 10 张等于常驻十几 MB，
-        /// 而这些尺寸动画过后基本不会再回来——留"当前 + 最近三帧"够用。
+        /// 一次收起/展开要丢掉十几张位图，GC 一压上来就掉帧。
+        /// 上限按"字节预算"算而不是按张数：小长条一张才 96KB，十来个宽度能全盖住；
+        /// 但面板那种 1366×900 一张就 4.7MB，按 10 张算最坏能堆到 13MB 纯属浪费。
+        /// 现在总量卡在 24MB，且永远至少留 1 张（超预算也不会把当前这张挤掉）。
         /// </summary>
-        private const int MaxFrames = 4;
+        private const long FrameBudgetBytes = 24L * 1024 * 1024;
+
+        private long _frameBytes;
 
         private Bitmap FrameFor(Size size)
         {
@@ -696,16 +701,19 @@ namespace SysDeck.UI
             if (_frames.TryGetValue(key, out var cached)) return cached;
 
             var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
+            var bytes = (long)size.Width * size.Height * 4;
             _frames[key] = bitmap;
             _frameOrder.Add(key);
+            _frameBytes += bytes;
 
-            while (_frameOrder.Count > MaxFrames)
+            while (_frameOrder.Count > 1 && _frameBytes > FrameBudgetBytes)
             {
                 var oldest = _frameOrder[0];
                 _frameOrder.RemoveAt(0);
                 if (_frames.TryGetValue(oldest, out var victim))
                 {
                     _frames.Remove(oldest);
+                    _frameBytes -= (long)victim.Width * victim.Height * 4;
                     victim.Dispose();
                 }
             }
@@ -741,9 +749,13 @@ namespace SysDeck.UI
         {
             if (disposing)
             {
+                _plateCache?.Dispose();
+                _plateCache = null;
+
                 foreach (var bitmap in _frames.Values) bitmap.Dispose();
                 _frames.Clear();
                 _frameOrder.Clear();
+                _frameBytes = 0;
 
                 Acrylic.DeleteRgn(_blurRegion);
                 _blurRegion = IntPtr.Zero;
@@ -753,6 +765,49 @@ namespace SysDeck.UI
         }
 
         private void PaintPlate(Graphics g, Size size)
+        {
+            // 底板这一层（渐变 + 高光 + 深边 + 描边）画一次要好几毫秒，而它只有"尺寸/主题/透明度"变了才需要重画。
+            // 鼠标划过按钮时每帧都要重推一张整窗位图，不缓存的话光底板就把一帧的预算吃完了，悬停看着发粘。
+            var themeKey = Themed ? 1 : 0;
+            if (_plateCache != null && _plateCacheSize == size && _plateCacheAlpha == Alpha
+                && _plateCacheTheme == themeKey && _plateCacheKind == (int)Theme.Kind)
+            {
+                g.DrawImageUnscaled(_plateCache, 0, 0);
+                return;
+            }
+
+            _plateCache?.Dispose();
+            _plateCache = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
+            using (var pg = Graphics.FromImage(_plateCache))
+            {
+                pg.SmoothingMode = SmoothingMode.AntiAlias;
+                pg.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                pg.CompositingMode = CompositingMode.SourceOver;
+                pg.Clear(Color.Transparent);
+                DrawPlateCore(pg, size);
+            }
+
+            _plateCacheSize = size;
+            _plateCacheAlpha = Alpha;
+            _plateCacheTheme = themeKey;
+            _plateCacheKind = (int)Theme.Kind;
+            g.DrawImageUnscaled(_plateCache, 0, 0);
+        }
+
+        private Bitmap? _plateCache;
+        private Size _plateCacheSize;
+        private int _plateCacheAlpha = -1;
+        private int _plateCacheTheme = -1;
+        private int _plateCacheKind = -1;
+
+        /// <summary>主题/配色换了就把底板缓存作废，下一帧重画。</summary>
+        protected void InvalidatePlate()
+        {
+            _plateCache?.Dispose();
+            _plateCache = null;
+        }
+
+        private void DrawPlateCore(Graphics g, Size size)
         {
             var radius = RadiusFor(size);
             // 从 0,0 铺满整窗：留半像素的边会让角上露出一条细缝
@@ -765,10 +820,23 @@ namespace SysDeck.UI
 
             // 底色：半透明的玻璃面，让 DWM 模糊后的壁纸透上来
             var alpha = Alpha;
+
+            // 不透明的那几张（设置、内存、详情）α 必须一路给到 255。
+            // UpdateLayeredWindow 的 SourceConstantAlpha=255 时走的是"逐像素 alpha"，
+            // 底板自己 α 不到 255，底下桌面的字就真的会透上来 —— 以前 248/226 就是这么漏的。
+            // 但整块拉平 255 就没立体感了，所以改用颜色压暗一点代替 alpha 收淡。
+            var bottomAlpha = alpha >= 250 ? 255 : Math.Max(60, alpha - 22);
+            var bottomColor = alpha >= 250
+                ? Color.FromArgb(
+                    Math.Max(0, pal.PlateBottom.R - 9),
+                    Math.Max(0, pal.PlateBottom.G - 8),
+                    Math.Max(0, pal.PlateBottom.B - 6))
+                : pal.PlateBottom;
+
             using (var fill = new LinearGradientBrush(
                 new RectangleF(0, 0, size.Width, size.Height),
                 Color.FromArgb(alpha, pal.PlateTop),
-                Color.FromArgb(Math.Max(60, alpha - 22), pal.PlateBottom),
+                Color.FromArgb(bottomAlpha, bottomColor),
                 90f))
             {
                 g.FillPath(fill, path);
@@ -869,7 +937,7 @@ namespace SysDeck.UI
         /// <summary>
         /// 带一圈深色描边的文字。底板拉到全透时，白字要压在花花绿绿的壁纸上也认得出，
         /// 靠的就是这圈影子（RTSS 的 OSD shadow、Rainmeter 的 StringEffect=Shadow 都是这个思路）。
-        /// 只在四个方向各偏 0.8px 画一遍，成本可以忽略。
+        /// 八向偏 0.9px 各画一遍：只画上下左右四个方向时，笔画末端缺一块，小字号看着发毛。
         /// </summary>
         protected static void TextOutOutlined(Graphics g, string text, Font font, Color color, RectangleF rect,
             ContentAlignment align, int outlineAlpha)
@@ -878,17 +946,19 @@ namespace SysDeck.UI
             {
                 var f = FormatFor(align);
                 using var halo = new SolidBrush(Color.FromArgb(outlineAlpha, HaloInk));
-                for (var i = 0; i < 4; i++)
+                for (var i = 0; i < 8; i++)
                 {
-                    var dx = i == 0 ? -0.8f : i == 1 ? 0.8f : 0f;
-                    var dy = i == 2 ? -0.8f : i == 3 ? 0.8f : 0f;
                     g.DrawString(text, font, halo,
-                        new RectangleF(rect.X + dx, rect.Y + dy, rect.Width, rect.Height), f);
+                        new RectangleF(rect.X + HaloDx[i], rect.Y + HaloDy[i], rect.Width, rect.Height), f);
                 }
             }
 
             TextOut(g, text, font, color, rect, align);
         }
+
+        // 描边的八个偏移方向：先四个正方向，再四个斜角（斜角略小一点，手写体笔画不会被撑胖）
+        private static readonly float[] HaloDx = { 0.9f, -0.9f, 0f, 0f, 0.75f, -0.75f, 0.75f, -0.75f };
+        private static readonly float[] HaloDy = { 0f, 0f, 0.9f, -0.9f, 0.75f, 0.75f, -0.75f, -0.75f };
 
         // 对齐方式只有 9 种，每帧几十次 new StringFormat 纯属给 GC 添活。
         // StringFormat 不是线程安全的，所以按线程缓存（绘制本来都在 UI 线程，自检里偶尔别的线程也算得对）。

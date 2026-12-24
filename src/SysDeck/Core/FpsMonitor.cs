@@ -37,6 +37,19 @@ namespace SysDeck.Core
         /// <summary>最近一次读到的帧率；-1 表示没有可用数据。</summary>
         public int Fps { get; private set; } = -1;
 
+        /// <summary>
+        /// 1% Low：最近 5 秒里最慢的帧，累计到占满 1% 时长为止，折算成多少帧（小飞机同口径）。
+        /// 平均帧好看但手感一顿一顿时，这个数会明显低于 Fps，一眼就看出是卡顿而不是流畅。
+        /// 只有走 ETW 自己数帧时才有；RTSS / 屏幕那两条路拿不到帧间隔，一律 -1。
+        /// </summary>
+        public int Low1 { get; private set; } = -1;
+
+        /// <summary>要不要算 1% Low：用户没在 FPS 下拉里勾，就别让 ETW 每帧落桶。</summary>
+        public bool WantLow
+        {
+            set => _etw.WantLow = value;
+        }
+
         /// <summary>这个数是从哪来的：RTSS / 屏幕 / 无。</summary>
         public string Source { get; private set; } = SourceNone;
 
@@ -66,6 +79,10 @@ namespace SysDeck.Core
         {
             var pid = ForegroundPid();
 
+            // 1% Low 只有 ETW 这条路给得出（要逐帧间隔）；下面每条退路都要把它清干净，
+            // 否则切到 RTSS / 屏幕兜底时会一直挂着一个旧的卡顿读数。
+            Low1 = -1;
+
             // 1) ETW：自己数前台进程提交的帧，和小飞机是同一个测量点，且不用求别人。
             //    以前这里排在 RTSS 后面，等于有 RTSS 的机器上我们只是转发它的数；
             //    对拍过之后（均值差 0.02~0.10 帧）改回自己算，RTSS 退成备选。
@@ -82,6 +99,7 @@ namespace SysDeck.Core
 
                 Source = SourceEtw;
                 Fps = etwFps >= 1 ? etwFps : -1;   // 一帧没交就是没在渲染，显示 -- 而不是 0
+                Low1 = _etw.TryGetLowFps(pid, out var low) ? low : -1;
                 return;
             }
 

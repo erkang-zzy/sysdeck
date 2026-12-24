@@ -19,13 +19,15 @@ namespace SysDeck.UI
     /// </summary>
     public sealed partial class MiniBar : GlassForm
     {
-        private const float HeightLogical = 26f;
+        // 单行 26；有副值（温度/频率/功率…）时撑到 34 放第二行。没勾副值就还是那条细条，不多占游戏画面
+        private const float BaseHeightLogical = 26f;
+        private const float TwoLineHeightLogical = 34f;
         private const float CollapsedLogical = 10f;   // 收起时窗口留的高度：线只有 3px，热区留 10px 才好碰
         private const float LineHeight = 2.6f;
-        private const float PadLeft = 10f;
-        private const float PadRight = 6f;
+        private const float PadLeft = 7f;
+        private const float PadRight = 4f;
         private const float PinWidth = 20f;
-        private const float ButtonGap = 4f;
+        private const float ButtonGap = 2.5f;
 
         /// <summary>数字那圈深色描边的不透明度：底板全透时靠它托住白字（对齐 RTSS 的 OSD shadow 思路）。</summary>
         private const int HaloAlpha = 150;
@@ -35,11 +37,24 @@ namespace SysDeck.UI
 
         // 最左边的竖火箭（一键加速）：离图钉最远，点加速不会误碰置顶
         private const float RocketWidth = 20f;
-        private const float RocketGap = 2f;
+        private const float RocketGap = 1.5f;
         // 游戏态：还是这条横条，只挑最关键的几项，最多 5 项（CPU / GPU / 显存 / 内存 / FPS）
         private const int GameMaxRows = 5;
-        private const float SeparatorWidth = 11f;   // 段间竖线的占位：从 15 收窄，给温度腾地方
-        private const float ExtraGap = 2f;          // 负载和温度之间的空隙（贴着一点，别把段撑宽）
+        private const float SeparatorWidth = 7.5f;  // 段间竖线的占位：从 15 收到 7.5，只留线本身和两侧一点空气
+        private const float ExtraGap = 2.2f;        // 负载和温度/频率之间的空隙：太贴会读成"10%46°"
+        private const float LabelGap = 1.2f;        // 「CPU」和「10%」之间的缝：再宽读起来像两节
+
+        // 细项改成 2×2 小格以后的一组间距
+        private const float GridGap = 3.6f;         // 主值和细项之间：分隔竖线就落在这条缝中间
+        private const float ColGap = 5f;            // 细项两列之间：留出竖线的位置
+        private const float UnitGap = 0.2f;         // 数字和单位之间：单位要贴住数字，别飘
+        private const float SegGap = 7f;            // 段与段之间：中间一根 1px 竖线，不占字
+
+        /// <summary>
+        /// 每段最多放几个细项（2 列 × 2 行）。温度/频率/功耗/电压正好占满；
+        /// 以后再加风扇转速、显存频率，得先把这个数跟着版式一起改，不然新项会被静默丢掉。
+        /// </summary>
+        private const int MaxSubs = 4;
 
         // 展开箭头：底边正中一块很淡的四边形浮板，只看这一块能点
         // 高度压到 10：整条 26 高，文字到 17 就结束了，浮板贴着底下那条空档放，不压字
@@ -75,15 +90,67 @@ namespace SysDeck.UI
             catch { }
         }
 
+        private static readonly System.Collections.Generic.HashSet<string> DiagOnceKeys = new();
+
+        /// <summary>
+        /// 同一件事只记一条的运行痕迹：写 %LOCALAPPDATA%\SysDeck\ui.log，不受 --diag 限制。
+        /// 给"本该报错但以前被吞掉"的路径用，正常情况下一条都不会出现。
+        /// </summary>
+        private static void DiagLogOnce(string key, string msg)
+        {
+            if (!DiagOnceKeys.Add(key)) return;
+            Core.Diag.Write(msg);
+        }
+
         private const int CollapseDelayMs = 70;     // 鼠标离开多久后收起：要的就是"一走就收"，别拖
         private const int RevealGraceMs = 2600;     // 刚启动先完整露几秒，别一上来只剩一条线
         private const int AnimMs = 190;             // 收起/展开的动画时长
 
         private readonly MainForm _main;
-        private readonly Font _fText = new("Noto Sans SC", 8.8f, FontStyle.Bold);
-        private readonly Font _fTemp = new("Noto Sans SC", 7.2f, FontStyle.Bold);   // 温度小一号，和负载区分开
-        private readonly Timer _hoverWatch;
-        private readonly ToolTip _tip = new()
+        private readonly Font _fText = new("Microsoft YaHei UI", 8.8f, FontStyle.Bold);
+
+        // 层级照抄 RTSS / HWiNFO / FPS Monitor 那一套：标签弱一点、数值最抢、单位退成小尾巴。
+        // 尺寸回到 8.8（跟老版一个大小）：试过把标签 7.6、数值 11.2 拉开，实机上反而显得块头大、
+        // 一行下来太抢眼。现在标签和数值同号，只靠颜色和粗细分层。
+        private readonly Font _fLabel = new("Microsoft YaHei UI", 8.8f, FontStyle.Bold);
+        private readonly Font _fValue = new("Segoe UI Semibold", 8.8f);
+        private readonly Font _fUnit = new("Segoe UI", 7.4f, FontStyle.Bold);
+        private readonly Font _fSubNum = new("Segoe UI Semibold", 7.8f);
+        private readonly Font _fSubUnit = new("Segoe UI", 6.8f, FontStyle.Bold);
+
+        // 配色：以前全是同一档灰蓝，压到半透明壁纸上看就是一片糊，肉眼要找半天。
+        // 现在标签和单位分开两种色阶，细项按"是什么量"给色相——温度橙红、频率蓝、功耗绿、电压紫。
+        // 色相拉开得够远、亮度也都拉满，四样东西一眼能分开，也不用眯眼睛认数字。
+        // CPU/GPU/内存这些名字一律纯白：压一档冷灰的版本实机上被读成"灰字"，
+        // 跟旁边的白色数字并排就是"名字怎么这么淡"。靠字重（雅黑 Bold）跟数字区分就够。
+        private static readonly Color CLabel = Color.FromArgb(255, 255, 255);
+        private static readonly Color CUnit = Color.FromArgb(176, 221, 255);
+        private static readonly Color CTemp = Color.FromArgb(255, 143, 82);
+        private static readonly Color CFreq = Color.FromArgb(104, 192, 255);
+        private static readonly Color CPower = Color.FromArgb(124, 244, 122);
+        /// <summary>1% 低帧的紫：跟温度橙、频率青、功耗绿都拉得开，一眼分得清。</summary>
+        private static readonly Color CLow = Color.FromArgb(216, 158, 255);
+        private static readonly Color CPlain = Color.FromArgb(236, 243, 252);
+
+        /// <summary>
+        /// 细项按单位认色：° 温度、G 频率、W 功耗。1% Low 没有单位，认它前面的"L"。
+        /// 认不出来就用白的。
+        /// </summary>
+        private static Color SubTint(string num, string unit) => unit switch
+        {
+            "°" => CTemp,
+            "G" => CFreq,
+            "W" => CPower,
+            _ => num.StartsWith("L", StringComparison.Ordinal) ? CLow : CPlain
+        };
+        // 每段"细项占几格、分别是哪几项"的记忆：读空一秒不会把格子抽掉，整条不跟着抖
+        // 粘滞表按指标个数开，别写死 8：以后加第 9 个指标（风扇、显存频率）就不会静默失去粘滞。
+        private static readonly int SubSlots = Core.Metrics.All.Length;
+        private readonly int[] _subCount = new int[SubSlots];
+        private readonly int[] _subCountAt = new int[SubSlots];
+        private readonly int[][] _subMap = new int[SubSlots][];
+
+        private readonly Timer _hoverWatch;        private readonly ToolTip _tip = new()
         {
             InitialDelay = 300,
             ReshowDelay = 60,
@@ -165,7 +232,7 @@ namespace SysDeck.UI
             // 双击不当特殊事件：Windows 默认会把第二次按下翻成 WM_LBUTTONDBLCLK，动作条上就会莫名多点一次
             SetStyle(ControlStyles.StandardDoubleClick, false);
 
-            ClientSize = new Size((int)Math.Round(160 * DpiScale), (int)Math.Round(HeightLogical * DpiScale));
+            ClientSize = new Size((int)Math.Round(160 * DpiScale), (int)Math.Round(BarHeightLogical * DpiScale));
 
             // 火箭加速时的转动：只在那几百毫秒里开，跑完多亮一会儿绿勾再停
             _rocketTimer = new Timer { Interval = 30 };
@@ -264,14 +331,44 @@ namespace SysDeck.UI
             Render();
         }
 
+        /// <summary>副值的分隔符：主流程用 \u001F 把 4 项分开，比"·"更好切，也不会在显示上留下多余的点。</summary>
+        private const char SubSep = '\u001F';
+
         private string ExtraText(int index) => index < _extras.Length ? _extras[index] : string.Empty;
 
-        /// <summary>宽度只按模板算：温度从 60° 跳到 100° 也不会把整条撑长或缩回去。</summary>
-        private string ExtraSample(int index)
+        private string ExtraSampleRaw(int index) => index < _extraTemplates.Length ? _extraTemplates[index] : string.Empty;
+
+        /// <summary>这一段的四项副值（空串表示这一格暂时没数）。</summary>
+        private string[] SubParts(int index)
         {
-            var sample = index < _extraTemplates.Length ? _extraTemplates[index] : string.Empty;
-            return sample.Length > 0 ? sample : ExtraText(index);
+            var text = ExtraText(index);
+            return text.Length == 0 ? Array.Empty<string>() : text.Split(SubSep);
         }
+
+        /// <summary>副值的固定宽度样子，和 SubParts 一一对应。</summary>
+        private string[] SubSamples(int index)
+        {
+            var text = ExtraSampleRaw(index);
+            return text.Length == 0 ? Array.Empty<string>() : text.Split(SubSep);
+        }
+
+        /// <summary>
+        /// 有没有副值（温度/频率/功率…）。有就让长条留出 34 的高度，够摆 2×2 的小格。
+        /// 一项副值都没勾时还是 26，游戏里不多占画面。
+        /// </summary>
+        private bool HasSubs()
+        {
+            var rows = BarRows();
+            for (var r = 0; r < rows.Count; r++)
+            {
+                if (ExtraSampleRaw(rows[r]).Length > 0) return true;
+                if (SubParts(rows[r]).Length > 0) return true;
+            }
+
+            return false;
+        }
+
+        private float BarHeightLogical => HasSubs() ? TwoLineHeightLogical : BaseHeightLogical;
 
         /// <summary>外面改了图钉状态，让画面重画一遍。</summary>
         public void Repaint()
@@ -285,7 +382,7 @@ namespace SysDeck.UI
         internal bool Collapsed => _collapsed;
 
         /// <summary>展开时的高度（物理像素）：不管此刻收没收起，都按完整那一档算。</summary>
-        internal int ExpandedHeight => (int)Math.Round(HeightLogical * _dpi);
+        internal int ExpandedHeight => (int)Math.Round(BarHeightLogical * _dpi);
 
         /// <summary>自检用：动画内部状态。</summary>
         internal bool Animating => _animating;
@@ -382,7 +479,7 @@ namespace SysDeck.UI
                 area.Top + TargetTop());
         }
 
-        private float CurrentHeightLogical() => _collapsed ? CollapsedLogical : HeightLogical;
+        private float CurrentHeightLogical() => _collapsed ? CollapsedLogical : BarHeightLogical;
 
         /// <summary>收起成线时窗口只留线那么宽，不占整条屏幕顶边（不然会挡住别的窗口点标题栏）。</summary>
         private const float CollapsedLineLogical = 168f;
@@ -409,6 +506,17 @@ namespace SysDeck.UI
         private float FitWidthLogical()
         {
             var width = DesiredWidth();
+
+            // 屏幕上限：八项全开再加四个细项，在 1366 宽的屏上按 125%/150% 缩放时会顶出屏幕右边，
+            // 位置虽然有 ClampToArea 兜着，但宽度没人管。这里按当前屏幕的工作区收一刀。
+            var scale = _dpi > 0 ? _dpi : DpiScale;
+            if (_placed && scale > 0)
+            {
+                var area = Screen.FromRectangle(new Rectangle(Left + Math.Max(1, Width) / 2, Top, 1, 1)).WorkingArea;
+                var maxLogical = area.Width / scale - 24f;
+                if (maxLogical > 200f && width > maxLogical) width = maxLogical;
+            }
+
             return Math.Max(96, ((int)Math.Ceiling(width) + 5) / 6 * 6);
         }
 
@@ -500,24 +608,15 @@ namespace SysDeck.UI
             var g = MeasureGraphics;
 
             var width = PadLeft + RocketWidth + RocketGap + PadRight + (_gameMode ? 0f : PinWidth);
+
+            // 双行时箭头挪到了图钉左边，它占的宽度也要算进来，不然最后一段文字会顶到箭头上
+            if (!_gameMode && HasSubs()) width += ArrowSideW + 3f;
             var rows = BarRows();
             for (var r = 0; r < rows.Count; r++)
             {
                 var i = rows[r];
-                if (r > 0) width += SeparatorWidth;
-
-                // 宽度只看"最宽样子"：模板优先，没有模板就把数字统一放宽成三位，
-                // 这样数值每秒在变也不会挪动图钉的位置
-                var sample = i < _templates.Length ? _templates[i] : WidenNumbers(_items[i]);
-                width += Measure(g, sample);
-
-                var extra = ExtraSample(i);
-                if (extra.Length > 0)
-                {
-                    // 平时只按两位数的模板留宽（不让整条常年多占一个数字）；
-                    // 真上到 100° 这种三位数时按实际宽度临时加宽，免得最后一段被挤到图钉上
-                    width += ExtraGap + Math.Max(Measure(g, extra, _fTemp), Measure(g, ExtraText(i), _fTemp));
-                }
+                if (r > 0) width += SegGap;
+                width += BuildSeg(g, i).Total;
             }
 
             return width;
@@ -552,11 +651,204 @@ namespace SysDeck.UI
         }
 
         private float Measure(Graphics g, string text) => Measure(g, text, _fText);
-
         private static float Measure(Graphics g, string text, Font font)
         {
             if (string.IsNullOrEmpty(text)) return 0f;
             return g.MeasureString(text, font, int.MaxValue, StringFormat.GenericTypographic).Width;
+        }
+
+        /// <summary>认识的前缀才算"标签"，剩下的都当数值：CPU 10%、显存 3.2/8G、C: 51%。</summary>
+        private static readonly string[] LabelWords = { "CPU", "GPU", "内存", "显存", "网速", "磁盘", "FPS", "延迟" };
+
+        /// <summary>
+        /// 把「CPU 10%」拆成标签和数值两段，画的时候标签小一号、数值大一号。
+        /// 网速那段（↓12.3 MB/s ↑1.2 MB/s）没有标签，整段当数值，不硬拆。
+        /// </summary>
+        private static void SplitItem(string text, out string label, out string value)
+        {
+            label = string.Empty;
+            value = text ?? string.Empty;
+            if (string.IsNullOrEmpty(value)) return;
+
+            var sp = value.IndexOf(' ');
+            if (sp <= 0) return;
+
+            var head = value.Substring(0, sp);
+            if (System.Array.IndexOf(LabelWords, head) < 0 && !head.EndsWith(":", StringComparison.Ordinal)) return;
+
+            label = head;
+            value = value.Substring(sp + 1);
+        }
+
+        /// <summary>
+        /// 一段的排版结果：主值拆成「标签 / 数字 / 单位」三截，副值摆成最多 2 列 × 2 行。
+        /// 宽度全部按模板算死，数值怎么跳都不会把整条撑长或缩回去。
+        /// </summary>
+        private sealed class SegLayout
+        {
+            public string Label = "";
+            public string Num = "";
+            public string Unit = "";
+            public float LabelW;
+            public float NumW;
+            public float UnitW;
+            public float MainW;
+
+            public readonly string[] SubNum = NewSubTexts();
+            public readonly string[] SubUnit = NewSubTexts();
+            public readonly float[] CellW = new float[MaxSubs];
+            public readonly float[] ColW = new float[2];
+
+            // 有内容的格子按"列优先"铺：先填满左列，左列满了才开右列。
+            // 只开两项时就成一竖排，长条能短一大截；四项齐了还是 2×2。
+            public readonly int[] SlotCell = new int[MaxSubs];
+            public int SubCount;
+            public int Rows = 1;
+            public int Cols = 1;
+
+            public bool HasGrid;
+            public float GridW;
+
+            public bool HasCell(int i) => SubNum[i].Length > 0 || SubUnit[i].Length > 0;
+
+            public float Total => MainW + (HasGrid ? GridGap + GridW : 0f);
+
+            private static string[] NewSubTexts()
+            {
+                var a = new string[MaxSubs];
+                for (var i = 0; i < a.Length; i++) a[i] = "";
+                return a;
+            }
+        }
+
+        /// <summary>把 "45°" / "8.8G" / "888W" / "12.3 MB/s" 拆成数字和单位，单位单独用小一号字。</summary>
+        private static void SplitNumUnit(string text, out string num, out string unit)
+        {
+            num = text ?? string.Empty;
+            unit = string.Empty;
+            if (string.IsNullOrEmpty(num)) return;
+
+            var cut = -1;
+            for (var i = 0; i < num.Length; i++)
+            {
+                var c = num[i];
+                if (char.IsDigit(c) || c == '.' || c == ':' || c == '/') continue;
+                cut = i;
+                break;
+            }
+
+            // 整段都不是数字（比如 "--"、箭头开头），就当没有单位，别硬拆
+            if (cut < 0) return;
+            if (cut == 0) return;
+
+            unit = num.Substring(cut);
+            num = num.Substring(0, cut);
+        }
+
+        private SegLayout BuildSeg(Graphics g, int i)
+        {
+            var seg = new SegLayout();
+
+            var sample = i < _templates.Length && _templates[i].Length > 0 ? _templates[i] : WidenNumbers(_items[i]);
+            var actual = _items[i] ?? string.Empty;
+
+            SplitItem(sample, out var ls, out var vs);
+            SplitItem(actual, out var la, out var va);
+
+            SplitNumUnit(vs, out var sNum, out var sUnit);
+            SplitNumUnit(va, out var aNum, out var aUnit);
+
+            seg.Label = la;
+            seg.Num = aNum;
+            seg.Unit = aUnit;
+            seg.LabelW = la.Length > 0 ? Math.Max(Measure(g, ls, _fLabel), Measure(g, la, _fLabel)) + LabelGap : 0f;
+            seg.NumW = Math.Max(Measure(g, sNum, _fValue), Measure(g, aNum, _fValue));
+            seg.UnitW = sUnit.Length > 0 || aUnit.Length > 0
+                ? Math.Max(Measure(g, sUnit, _fUnit), Measure(g, aUnit, _fUnit)) + UnitGap
+                : 0f;
+            seg.MainW = seg.LabelW + seg.NumW + seg.UnitW;
+
+            var parts = SubParts(i);
+            var samples = SubSamples(i);
+            var n = Math.Max(parts.Length, samples.Length);
+
+            // 超出版式上限就只画前 MaxSubs 个，但要留一条痕迹：
+            // 以前这里是无声截断，加了第 5 个细项会表现为"开关点了没反应"，很难查。
+            if (n > MaxSubs)
+            {
+                DiagLogOnce("subs-overflow:" + i, $"段 {i} 的细项有 {n} 个，超过版式上限 {MaxSubs}，多出来的没画");
+                n = MaxSubs;
+            }
+
+            for (var c = 0; c < n; c++)
+            {
+                var p = c < parts.Length ? parts[c] : string.Empty;
+                var s = c < samples.Length ? samples[c] : string.Empty;
+
+                SplitNumUnit(p, out var pn, out var pu);
+                SplitNumUnit(s, out var sn, out var su);
+
+                seg.SubNum[c] = pn;
+                seg.SubUnit[c] = pu;
+
+                var w = Math.Max(Measure(g, sn, _fSubNum), Measure(g, pn, _fSubNum));
+                if (su.Length > 0 || pu.Length > 0)
+                    w += Math.Max(Measure(g, su, _fSubUnit), Measure(g, pu, _fSubUnit)) + 0.8f;
+
+                seg.CellW[c] = w;
+            }
+
+            // 列优先排位：按"真有数的那几项"压紧来排——只开一两项时是一竖排，长条短一截。
+            // 但温度这类偶尔读空一秒的项不能一读空就把格子抽掉（整条会跟着抖），
+            // 所以排位结果记 600ms：新项数不少于旧的立刻采纳，少了要等这 600ms 过去才收。
+            var cells = new int[4];
+            var cnt = 0;
+            for (var c = 0; c < n && cnt < 4; c++) if (seg.HasCell(c)) cells[cnt++] = c;
+
+            if (i >= 0 && i < _subCount.Length)
+            {
+                var map = _subMap[i] ?? (_subMap[i] = new int[4]);
+                var now = Environment.TickCount;
+                var keep = _subCount[i];
+
+                if (cnt >= keep || unchecked(now - _subCountAt[i]) > 600 || keep == 0)
+                {
+                    Array.Copy(cells, map, 4);
+                    _subCount[i] = cnt;
+                    _subCountAt[i] = now;
+                }
+                else
+                {
+                    cnt = keep;
+                }
+
+                seg.SubCount = cnt;
+                Array.Copy(map, seg.SlotCell, 4);
+            }
+            else
+            {
+                seg.SubCount = cnt;
+                Array.Copy(cells, seg.SlotCell, 4);
+            }
+
+            if (seg.SubCount > 4) seg.SubCount = 4;
+
+            seg.Rows = seg.SubCount <= 1 ? 1 : 2;
+            seg.Cols = seg.SubCount <= 2 ? 1 : 2;
+
+            for (var k = 0; k < seg.SubCount; k++)
+            {
+                var col = k / seg.Rows;
+                if (col > 1) col = 1;
+                var w = seg.CellW[seg.SlotCell[k]];
+                if (w > seg.ColW[col]) seg.ColW[col] = w;
+            }
+
+            seg.HasGrid = seg.SubCount > 0 && (seg.ColW[0] > 0f || seg.ColW[1] > 0f);
+            if (seg.HasGrid)
+                seg.GridW = seg.ColW[0] + (seg.ColW[1] > 0f ? ColGap + seg.ColW[1] : 0f);
+
+            return seg;
         }
 
         // ---------- 收起 / 展开 ----------
@@ -860,9 +1152,13 @@ namespace SysDeck.UI
             // 这样全透时白字压在浅色壁纸上也读得清，不会像以前那样整条一起糊掉。
             var alpha = Num.Clamp(Alpha, 0, 250);
             var k = Math.Max(0.45f, alpha / 250f);            // 按钮/描边跟着淡，但留个底，别彻底看不见
-            var textA = Num.Clamp(204 + (int)Math.Round(51 * alpha / 250f), 204, 255);
+            // 文字亮度保底 246：以前 39% 透明时只有 224，"再亮点"就是这儿丢的。
+            // 滑条只管底板，白字本身几乎是全亮，靠在下面垫一圈深边保证对比。
+            var textA = Num.Clamp(246 + (int)Math.Round(9 * alpha / 250f), 246, 255);
             var lineA = Num.Clamp(alpha + 60, 70, 200);       // 收起后那条细线：跟底板走
-            var haloA = (int)Math.Round(HaloAlpha * (1f - alpha / 250f));   // 底板越实，描边越没必要
+            // 描边不再随底板变透而消失，改成常驻的一圈深边（130~200）：
+            // 底板越透，白字越要靠这圈边压住背后的壁纸。
+            var haloA = Num.Clamp(130 + (int)Math.Round(70 * (1f - alpha / 250f)), 130, 200);
 
             // 游戏里就是同一条横条，只是少了图钉和下拉箭头、只留最关键的几项
             // 收起/展开动画：长条一边缩小一边淡出，细线同时淡入，中间不会硬切
@@ -885,7 +1181,7 @@ namespace SysDeck.UI
             // SolidColor=0,0,0,1 也是同一个道理的土办法）。1/255 肉眼看不出来，但还能接住鼠标。
             // 必须放在 fade 之后算：动画期间底板也要跟着淡，不然落定那一下会硬切。
             var plateA = Math.Max(1, alpha);
-            var glyphHalo = (int)Math.Round(HaloAlphaGlyph * (1f - alpha / 250f));
+            var glyphHalo = Math.Max(80, (int)Math.Round(HaloAlphaGlyph * (1f - alpha / 250f)));
 
             using (var path = RoundedPath(new RectangleF(0.5f, 0.5f, w - 1f, h - 1f), 7f))
             {
@@ -897,70 +1193,61 @@ namespace SysDeck.UI
 
             // 文字区：左边让开火箭、右边让开图钉（游戏态没有图钉）；各段按模板宽度的比例把余量摊开
             var rows = BarRows();
+            var twoLine = HasSubs();
             var areaRight = (_gameMode ? w - PadRight : PinRect(w, h).Left) - ButtonGap;
+            if (twoLine && !_gameMode) areaRight = Math.Min(areaRight, ArrowRect(w, h).Left - 4f);
             var textLeft = RocketRect(w, h).Right + ButtonGap;
             var available = Math.Max(0f, areaRight - textLeft);
 
-            var widths = new float[rows.Count];
+            var segs = new SegLayout[rows.Count];
             var natural = 0f;
             for (var r = 0; r < rows.Count; r++)
             {
-                var i = rows[r];
-                var sample = i < _templates.Length ? _templates[i] : _items[i];
-                var mainW = Math.Max(Measure(g, sample), Measure(g, _items[i]));
-                var extra = ExtraSample(i);
-                widths[r] = mainW + (extra.Length > 0 ? ExtraGap + Math.Max(Measure(g, extra, _fTemp), Measure(g, ExtraText(i), _fTemp)) : 0f);
-                natural += widths[r];
+                segs[r] = BuildSeg(g, rows[r]);
+                natural += segs[r].Total;
             }
-            if (rows.Count > 1) natural += SeparatorWidth * (rows.Count - 1);
+            if (rows.Count > 1) natural += SegGap * (rows.Count - 1);
 
             var scaleUp = natural > 0 ? Math.Max(1f, available / natural) : 1f;
 
             var x = textLeft;
             for (var r = 0; r < rows.Count; r++)
             {
-                var i = rows[r];
+                var seg = segs[r];
                 if (r > 0)
                 {
-                    TextOut(g, "｜", _fText, Color.FromArgb((int)Math.Round(70 * k), 255, 255, 255),
-                        new RectangleF(x, 0, SeparatorWidth, h - 4.5f), ContentAlignment.MiddleCenter);
-                    x += SeparatorWidth;
+                    // 段间分隔用一根 1px 竖线：比字符"｜"细、也不会跟着字体基线飘
+                    using (var sep = new Pen(Color.FromArgb((int)Math.Round(48 * k), 255, 255, 255), 1f))
+                        g.DrawLine(sep, x + SegGap / 2f, 6f, x + SegGap / 2f, h - 6f);
+                    x += SegGap;
                 }
 
-                var slot = widths[r] * scaleUp;
-                var extraSample = ExtraSample(i);
-                var extraText = ExtraText(i);
+                var slot = seg.Total * scaleUp;
+                var x0 = x + Math.Max(0f, (slot - seg.Total) / 2f);
 
-                if (extraText.Length > 0 && extraSample.Length > 0)
+                // 主数据三档：标签（弱一档、略冷）→ 数字（纯白、最亮）→ 单位（淡青小尾巴）
+                if (seg.LabelW > 0f)
                 {
-                    // 温度按"实际文字宽度"贴着负载画，不按三位数模板留空：
-                    // 模板宽度只用来定整条的位置，1 位数（5%）时右边才不会空出一大截。
-                    // 整组在格子里居中，数字从 9% 跳到 100% 最多挪几个像素，不会动到图钉。
-                    var mainW = Measure(g, _items[i]);
-                    var tempW = Measure(g, extraText, _fTemp);
-                    var group = mainW + ExtraGap + tempW;
-                    var x0 = x + Math.Max(0f, (slot - group) / 2f);
+                    TextOutOutlined(g, seg.Label, _fLabel, Color.FromArgb(textA, CLabel),
+                        new RectangleF(x0, 0f, seg.LabelW, h), ContentAlignment.MiddleLeft, haloA);
+                }
 
-TextOutOutlined(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
-                        new RectangleF(x0, 0, mainW + 2f, h - 4.5f), ContentAlignment.MiddleCenter, haloA);
-                    TextOutOutlined(g, extraText, _fTemp,Color.FromArgb(Math.Min(255, textA + 4), 250, 214, 152),
-                        new RectangleF(x0 + mainW + ExtraGap, 0f, tempW + 6f, h - 4.5f), ContentAlignment.MiddleLeft, haloA);
-                }
-                else if (extraSample.Length > 0)
-                {
-                    // 温度这一拍没读到：位置仍按"有温度时"算，数值不许横跳
-                    var mainW = Measure(g, _items[i]);
-                    var tempW = Measure(g, extraSample, _fTemp);
-                    var x0 = x + Math.Max(0f, (slot - (mainW + ExtraGap + tempW)) / 2f);
+                // 数字紧贴标签往左排：以前是右对齐在"按三位数预留"的格子里，
+                // 显示 13% 的时候左边空出一个字号，看着就是"CPU      13%"。
+                // 现在数字从标签后面直接起步，多出来的余量挪到段尾，段和段之间本来就是一根细线，看不出来。
+                var numW = Measure(g, seg.Num, _fValue);
+                TextOutOutlined(g, seg.Num, _fValue, Color.FromArgb(textA, 255, 255, 255),
+                    new RectangleF(x0 + seg.LabelW, 0f, numW + 1f, h), ContentAlignment.MiddleLeft, haloA);
 
-                    TextOutOutlined(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
-                        new RectangleF(x0, 0, mainW + 2f, h - 4.5f), ContentAlignment.MiddleCenter, haloA);
-                }
-                else
+                if (seg.Unit.Length > 0)
                 {
-                    TextOutOutlined(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
-                        new RectangleF(x, 0, Math.Max(slot, 1f), h - 4.5f), ContentAlignment.MiddleCenter, haloA);
+                    TextOutOutlined(g, seg.Unit, _fUnit, Color.FromArgb((int)Math.Round(textA * 0.96f), CUnit),
+                        new RectangleF(x0 + seg.LabelW + numW + UnitGap, 2.2f, seg.UnitW + 4f, h),
+                        ContentAlignment.MiddleLeft, haloA);
                 }
+
+                if (seg.HasGrid)
+                    DrawSubGrid(g, seg, x0 + seg.MainW + GridGap, h, k, textA, haloA);
 
                 x += slot;
             }
@@ -976,6 +1263,69 @@ TextOutOutlined(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
 
             // 动画后半程把细线叠上来，视觉上就是"长条化成一条线"
             if (t > 0.001f) DrawCollapsedLine(g, w, h, lineAlpha);
+        }
+
+        /// <summary>
+        /// 细项小格：列优先填——左上一格、左下二格，左列满了才开右列。
+        /// 所以只开一两项时是一竖排（长条短一截），四项齐了才是 2×2。
+        /// 用横竖细线贴着分开，不再用"·"——点多一个，间距就被那个点撑散了。
+        /// </summary>
+        private void DrawSubGrid(Graphics g, SegLayout seg, float gx, float h, float k, int textA, int haloA)
+        {
+            var rows = seg.Rows < 1 ? 1 : seg.Rows;
+            var cellH = h / rows;
+
+            // 左列最多两行、右列最多两行；哪列真的有两行就只在那列里画横线
+            var leftRows = Math.Min(seg.SubCount, rows);
+            var rightRows = Math.Max(0, seg.SubCount - rows);
+
+            using (var line = new Pen(Color.FromArgb((int)Math.Round(48 * k), 255, 255, 255), 1f))
+            {
+                // 主值和细项之间：一道竖线，紧贴着数字
+                g.DrawLine(line, gx - 3.2f, 4.5f, gx - 3.2f, h - 4.5f);
+
+                // 两行之间：哪一列两行都有东西，就只在这一列的宽度里画
+                if (rows > 1)
+                {
+                    if (leftRows > 1) g.DrawLine(line, gx, h / 2f, gx + seg.ColW[0], h / 2f);
+                    if (rightRows > 1)
+                    {
+                        var rx = gx + seg.ColW[0] + ColGap;
+                        g.DrawLine(line, rx, h / 2f, rx + seg.ColW[1], h / 2f);
+                    }
+                }
+
+                // 两列之间
+                if (rightRows > 0)
+                    g.DrawLine(line, gx + seg.ColW[0] + ColGap / 2f, 3.5f, gx + seg.ColW[0] + ColGap / 2f, h - 3.5f);
+            }
+
+            for (var slot = 0; slot < seg.SubCount; slot++)
+            {
+                var c = seg.SlotCell[slot];
+                var num = seg.SubNum[c];
+                var unit = seg.SubUnit[c];
+                if (num.Length == 0 && unit.Length == 0) continue;
+
+                var col = slot / rows;
+                if (col > 1) col = 1;
+                var row = slot % rows;
+
+                var cx = col == 0 ? gx : gx + seg.ColW[0] + ColGap;
+                var top = row * cellH;
+                var numW = Measure(g, num, _fSubNum) + 0.6f;
+                var tint = SubTint(num, unit);
+
+                TextOutOutlined(g, num, _fSubNum, Color.FromArgb(textA, tint),
+                    new RectangleF(cx, top, numW, cellH), ContentAlignment.MiddleLeft, haloA);
+
+                if (unit.Length > 0)
+                {
+                    TextOutOutlined(g, unit, _fSubUnit, Color.FromArgb((int)Math.Round(textA * 0.94f), tint),
+                        new RectangleF(cx + numW, top + 1.2f, seg.ColW[col] - numW + 5f, cellH),
+                        ContentAlignment.MiddleLeft, haloA);
+                }
+            }
         }
 
         /// <summary>展开箭头：底边正中一块淡的四边浮板，箭头压在浮板中间。整条里只有这一块能点开详情。</summary>
@@ -1037,13 +1387,27 @@ TextOutOutlined(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
             g.DrawLines(pen, pts);
         }
 
-        /// <summary>箭头浮板（画出来的那一块）。</summary>
-        private static RectangleF ArrowPlateRect(float w, float h) =>
-            new(w / 2f - ArrowPlateW / 2f, h - ArrowPlateH - 0.4f, ArrowPlateW, ArrowPlateH);
+        /// <summary>
+        /// 展开箭头浮板。单行时贴在底边正中（老样式）；双行时第二行占着底边，
+        /// 挪到图钉左边的竖直居中位置，免得箭头压在副值文字上。
+        /// </summary>
+        private RectangleF ArrowPlateRect(float w, float h) => ArrowBeside
+            ? new RectangleF(PinRect(w, h).Left - 2f - ArrowSideW, (h - ArrowPlateH) / 2f, ArrowSideW, ArrowPlateH)
+            : new RectangleF(w / 2f - ArrowPlateW / 2f, h - ArrowPlateH - 0.4f, ArrowPlateW, ArrowPlateH);
 
         /// <summary>箭头热区（判定用的那一块，比浮板略大）。</summary>
-        private static RectangleF ArrowRect(float w, float h) =>
-            new(w / 2f - ArrowHitW / 2f, h - ArrowHitH, ArrowHitW, ArrowHitH);
+        private RectangleF ArrowRect(float w, float h)
+        {
+            var plate = ArrowPlateRect(w, h);
+            return ArrowBeside
+                ? RectangleF.Inflate(plate, 3f, 2f)
+                : new RectangleF(w / 2f - ArrowHitW / 2f, h - ArrowHitH, ArrowHitW, ArrowHitH);
+        }
+
+        /// <summary>箭头是不是挪到了右侧（只有双行才挪）。</summary>
+        private bool ArrowBeside => HasSubs();
+
+        private const float ArrowSideW = 13f;
         /// <summary>收起状态：屏幕顶边一条细线（外面一圈深色垫底，浅色壁纸上也看得见）。</summary>
         private void DrawCollapsedLine(Graphics g, float w, float h, int textA)
         {
@@ -1616,7 +1980,11 @@ TextOutOutlined(g, _items[i], _fText, Color.FromArgb(textA, 255, 255, 255),
                 _tip.Dispose();
                 _fTip.Dispose();
                 _fText.Dispose();
-                _fTemp.Dispose();
+                _fLabel.Dispose();
+                _fValue.Dispose();
+                _fUnit.Dispose();
+                _fSubNum.Dispose();
+                _fSubUnit.Dispose();
             }
 
             base.Dispose(disposing);

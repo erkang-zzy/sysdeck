@@ -36,6 +36,10 @@ namespace SysDeck.Core
     /// </summary>
     internal sealed class FrameWindow
     {
+        /// <summary>要不要维护 1% Low 的直方图（EtwFps.WantLow 转发到这里，Add 里直接看它）。
+        /// 默认开：自检/对拍直接就是开着的，主程序每 100ms 按用户勾选改写。</summary>
+        public bool WantLow { get; set; } = true;
+
         private sealed class Pid
         {
             public readonly Queue<double> Ts = new();
@@ -55,10 +59,186 @@ namespace SysDeck.Core
             public double BucketStart = double.MinValue;
             public int BucketCount;
             public int StepFps = -1;
+
+            // ---------- 1% Low ----------
+            // 口径跟小飞机（MSI Afterburner）/ CapFrameX 的 "1% low integral" 一致：
+            // 把窗口内的帧时间从最慢往快累加，累计时长凑够整段时长的 1% 为止，
+            // 再用这几帧的 帧数/累计时长 折算帧率。
+            // 均匀帧率下它和"最慢 1% 帧求平均"完全一样（300 帧 60fps → 取最慢 3 帧 = 50ms → 60）；
+            // 真正的差别在偶发长卡顿：一帧 500ms 就吃掉整个 1% 额度，读数直接掉到 2fps，
+            // 而"最慢 1% 帧平均"会把它跟普通帧一起平均，稀释成 6 左右——那是小飞机用户看不惯的偏乐观值。
+            //
+            // 存法用直方图而不是"把几千个帧时间存下来再排序"：5 秒 × 1600fps 就是 8000 个数，
+            // 每 0.5 秒排一次纯属白烧；直方图是 O(1) 落桶，256 个桶 × 20 块 × 8 字节 = 40KB/进程。
+            //
+            // 每桶除了条数还记帧时间之和：桶是按对数分的，只取桶中点算，60fps 会读成 58~62。
+            // 记了真实的和，桶内直接用实测均值，稳 60fps 就读 60。
+            public readonly int[]?[] LowCount = NewBlocks<int>();
+            public readonly float[]?[] LowSum = NewBlocks<float>();
+            public int LowBlock = -1;
+            public double LowBlockAt = double.MinValue;
+            public int LowFps = -1;
+            public double LowSettledAt = double.MinValue;
+
+            /// <summary>记一帧的间隔（毫秒）进 1% Low 的直方图。调用方已持锁。</summary>
+            public void LowAdd(double gapMs, double tsMs)
+            {
+                // 断了很久再回来（切场景、加载、切回桌面）时整组清空重开：
+                // 这种空白不是"一帧用了多久"，记进来就是 3000ms 一帧 → 1% Low 直接读 1。
+                // 阈值给到 2 秒：真正的卡顿（几百毫秒到一秒多）必须如实计入，
+                // 不然小飞机上掉了的 1% Low，我们这边纹丝不动，反而更不像。
+                if (LowBlock < 0 || tsMs - LowBlockAt > StallResetMs)
+                {
+                    for (var i = 0; i < LowBlocks; i++)
+                    {
+                        LowCount[i] = null;
+                        LowSum[i] = null;
+                    }
+
+                    LowBlock = 0;
+                    LowBlockAt = tsMs;
+
+                    // 这一帧的"间隔"横跨了整段空白，不是帧时间，不记
+                    return;
+                }
+
+                // 间隔超过一块就一次滚过几块：只滚一块的话，中间那些旧数据会一直留在窗口里，
+                // 窗口就不是"最近 5 秒"了（卡 1.9 秒后 1% Low 会被旧数据稀释）。
+                var steps = (int)((tsMs - LowBlockAt) / LowBlockMs);
+                if (steps > 0)
+                {
+                    if (steps >= LowBlocks)
+                    {
+                        for (var i = 0; i < LowBlocks; i++)
+                        {
+                            LowCount[i] = null;
+                            LowSum[i] = null;
+                        }
+                    }
+                    else
+                    {
+                        for (var i = 0; i < steps; i++)
+                        {
+                            var k = (LowBlock + 1 + i) % LowBlocks;
+                            LowCount[k] = null;
+                            LowSum[k] = null;
+                        }
+                    }
+
+                    LowBlock = (LowBlock + steps) % LowBlocks;
+                    LowBlockAt = tsMs;
+                }
+
+                var counts = LowCount[LowBlock] ??= new int[LowBuckets];
+                var sums = LowSum[LowBlock] ??= new float[LowBuckets];
+
+                var b = BucketOf(gapMs);
+                counts[b]++;
+                sums[b] += (float)(gapMs > LowMaxMs * 4 ? LowMaxMs * 4 : gapMs);
+            }
+
+            /// <summary>每 500ms 结算一次（和主读数同一个刷新节奏，两个数一起翻牌）。</summary>
+            public void LowSettleIfDue(double tsMs)
+            {
+                if (LowSettledAt != double.MinValue && tsMs - LowSettledAt < LowSettleMs) return;
+                LowSettledAt = tsMs;
+                LowFps = ComputeLow();
+            }
+
+            private int ComputeLow()
+            {
+                var total = 0;
+                var totalMs = 0.0;
+                for (var i = 0; i < LowBlocks; i++)
+                {
+                    var c = LowCount[i];
+                    var s = LowSum[i];
+                    if (c == null || s == null) continue;
+                    for (var b = 0; b < LowBuckets; b++)
+                    {
+                        total += c[b];
+                        totalMs += s[b];
+                    }
+                }
+
+                // 40 帧以下不给数：1% 这时就是"最慢那一帧"，每秒乱跳，看着像坏了
+                if (total < 40 || totalMs <= 0) return -1;
+
+                // 小飞机口径：从最慢的桶往回扫，累加帧时间直到凑够整段时长的 1%，
+                // 结果是 帧数/累计时长，不是 1/平均帧时间——两者数学等价，但取哪几帧差很多。
+                var targetMs = totalMs * 0.01;
+
+                var taken = 0.0;
+                var sumMs = 0.0;
+                for (var b = LowBuckets - 1; b >= 0 && sumMs < targetMs; b--)
+                {
+                    var c = 0;
+                    double s = 0;
+                    for (var i = 0; i < LowBlocks; i++)
+                    {
+                        var cnt = LowCount[i];
+                        var sum = LowSum[i];
+                        if (cnt == null || sum == null) continue;
+                        c += cnt[b];
+                        s += sum[b];
+                    }
+
+                    if (c == 0) continue;
+
+                    var need = targetMs - sumMs;
+                    if (s <= need)
+                    {
+                        taken += c;
+                        sumMs += s;
+                    }
+                    else
+                    {
+                        // 边界桶只取够用的那部分帧，但至少一帧：
+                        // 帧数很少时 1% 额度不足一帧，按比例截会退化成几十帧的假高值。
+                        var k = need / (s / c);
+                        if (k < 1) k = 1;
+                        if (k > c) k = c;
+                        taken += k;
+                        sumMs += k * (s / c);
+                    }
+                }
+
+                if (taken < 1 || sumMs <= 0) return -1;
+
+                var fps = (int)Math.Round(taken * 1000.0 / sumMs);
+                if (fps < 1) return 1;
+                return fps > EtwFps.MaxFps ? EtwFps.MaxFps : fps;
+            }
+
+            private static T[]?[] NewBlocks<T>() => new T[]?[LowBlocks];
         }
 
         private readonly Dictionary<int, Pid> _pids = new();
         private readonly double _windowMs;
+
+        // ---------- 1% Low 的窗口参数 ----------
+        // 5 秒窗口：1 秒窗口里 1% 只有一两帧，读数会跟着单帧抖；5 秒 × 60fps = 300 帧，
+        // 最慢 1% 就是 3 帧，既抓得住卡顿，又不会一秒变三次。
+        private const int LowBuckets = 256;      // 帧时间按对数分桶，0.2ms ~ 2000ms
+        private const double LowMinMs = 0.2;
+        private const double LowMaxMs = 2000.0;
+        private const int LowBlocks = 20;        // 20 × 250ms = 5 秒滚窗
+        private const double LowBlockMs = 250.0;
+        private const double LowSettleMs = 500.0;
+        private const double StallResetMs = 2000.0;   // 断档超过 2 秒算换了上下文，整组重开
+
+        /// <summary>帧时间 → 桶号（对数刻度：低帧率的区间也分得开）。</summary>
+        private static int BucketOf(double ms)
+        {
+            if (ms <= LowMinMs) return 0;
+            if (ms >= LowMaxMs) return LowBuckets - 1;
+
+            var t = Math.Log(ms / LowMinMs) / Math.Log(LowMaxMs / LowMinMs);
+            var b = (int)(t * (LowBuckets - 1));
+            if (b < 0) b = 0;
+            if (b >= LowBuckets) b = LowBuckets - 1;
+            return b;
+        }
 
         /// <summary>
         /// 按 PID 记账的字典会被三个线程碰：ETW 回调（Add）、采样线程（Prune）、
@@ -110,6 +290,9 @@ namespace SysDeck.Core
                 p.Intervals[p.IntervalAt] = gap;
                 p.IntervalAt = (p.IntervalAt + 1) % p.Intervals.Length;
                 if (p.IntervalCount < p.Intervals.Length) p.IntervalCount++;
+
+                // 1% Low 吃的是"帧间隔"，所以只喂真实帧（去重之后的那一条）
+                if (WantLow) p.LowAdd(gap, tsMs);   // 用户没勾 1% Low 就别算（省每帧一次落桶 + 每 500ms 一次结算）
             }
 
             p.Last = tsMs;
@@ -141,6 +324,10 @@ namespace SysDeck.Core
 
             p.Fps = Compute(p.Ts, tsMs);
             p.UpdatedAt = tsMs;
+
+            // 1% Low 每 500ms 结算一次，和主读数一起翻牌
+            if (WantLow) p.LowSettleIfDue(tsMs);
+
             fps = p.Fps;
             return true;
         }
@@ -221,6 +408,22 @@ namespace SysDeck.Core
             }
         }
 
+        /// <summary>取这个进程最近 5 秒的 1% Low；还没攒够帧、或早就不出帧了就返回 false。</summary>
+        public bool TryGetLow(int pid, double nowMs, out int low)
+        {
+            lock (_gate)
+            {
+                low = -1;
+                if (pid <= 0) return false;
+                if (!_pids.TryGetValue(pid, out var p)) return false;
+                if (nowMs - p.UpdatedAt > EtwFps.FreshMs) return false;
+                if (p.LowFps < 1) return false;
+
+                low = p.LowFps;
+                return true;
+            }
+        }
+
         public List<KeyValuePair<int, int>> Top(double nowMs, int count)
         {
             var list = new List<KeyValuePair<int, int>>();
@@ -258,6 +461,27 @@ namespace SysDeck.Core
             lock (_gate) _pids.Clear();
         }
 
+        /// <summary>只清 1% Low 的直方图，主帧率窗口不动（用户关掉 1% Low 这一项时调）。</summary>
+        public void ResetLow()
+        {
+            lock (_gate)
+            {
+                foreach (var p in _pids.Values)
+                {
+                    for (var i = 0; i < LowBlocks; i++)
+                    {
+                        p.LowCount[i] = null;
+                        p.LowSum[i] = null;
+                    }
+
+                    p.LowBlock = -1;
+                    p.LowBlockAt = double.MinValue;
+                    p.LowFps = -1;
+                    p.LowSettledAt = double.MinValue;
+                }
+            }
+        }
+
         public int Count
         {
             get { lock (_gate) return _pids.Count; }
@@ -284,7 +508,11 @@ namespace SysDeck.Core
     {
         private static readonly Guid DxgiProvider = new("ca11c036-0102-4a2d-a6ad-f03cfed5d3c9");
         private const int PresentStartId = 42;          // Present_Start，任务名解析不出来时的兜底
-        private const int BufferMb = 32;
+        /// <summary>
+        /// 会话缓冲（MB）。原来 32MB 是按"万一事件洪水"的余量给的，实测 165fps×5 个进程
+        /// 也就 165KB/s，16MB 够撑一分多钟，私有内存那边却能实打实少交一截。
+        /// </summary>
+        private const int BufferMb = 16;
 
         internal const double DedupeMs = 0.1;           // 成对重复事件的最小容忍间隔（0.1ms → 撑得住 1 万帧）
         internal const int MaxFps = 5000;               // 只是防事件洪水把数吹上天，正常游戏够不着
@@ -306,7 +534,7 @@ namespace SysDeck.Core
 
         private readonly FrameWindow _window = new(1000);
         private readonly Stopwatch _clock = Stopwatch.StartNew();
-        private readonly Thread _thread;
+        private readonly Thread? _thread;
         private readonly object _histGate = new();
         private readonly Dictionary<string, int> _hist = new();
         private int _events;
@@ -341,11 +569,38 @@ namespace SysDeck.Core
         /// <summary>自检/诊断用：连自己进程的帧也算进来（正常运行要排除，自己窗体重绘不是游戏帧）。</summary>
         public bool CountSelf { get; set; }
 
+        private bool _wantLow = true;   // 和 _window.WantLow 保持一致：默认开着，主程序按设置改写
+
+        /// <summary>
+        /// 要不要算 1% Low。用户没在 FPS 下拉里勾这一项时置 false：
+        /// 逐帧落桶和 500ms 一次结算都省掉；关掉时顺手把旧直方图清空，
+        /// 免得下次勾上之后先飘几秒上次留下的低值。
+        /// </summary>
+        public bool WantLow
+        {
+            get => _wantLow;
+            set
+            {
+                if (_wantLow == value) return;
+                _wantLow = value;
+                _window.WantLow = value;
+                if (!value) _window.ResetLow();
+            }
+        }
+
         /// <summary>dump 模式挂上去，每条被认成帧的事件喂一行出来。</summary>
         public Action<PresentRecord>? Raw { get; set; }
 
         public EtwFps()
         {
+            // 排障开关：设了 SYSDeck_NO_ETW=1 就整个不挂 ETW 会话。
+            // 用来量"ETW 到底占多少内存/CPU"，也是对拍时的对照项（换成 RTSS / 屏幕兜底）。
+            if (Environment.GetEnvironmentVariable("SYSDeck_NO_ETW") == "1")
+            {
+                Diag = "ETW 已禁用（SYSDeck_NO_ETW=1）";
+                return;
+            }
+
             _thread = new Thread(Run) { IsBackground = true, Name = "SysDeck.EtwFps" };
             _thread.Start();
         }
@@ -401,6 +656,9 @@ namespace SysDeck.Core
 
         /// <summary>取某个进程最近一秒的帧率；超过 3 秒没更新就当没有。</summary>
         public bool TryGetFps(int pid, out int fps) => _window.TryGet(pid, NowMs(), out fps);
+
+        /// <summary>取某个进程最近 5 秒的 1% Low 帧率（最慢的帧累计占满 1% 时长，折算出来的帧率）。</summary>
+        public bool TryGetLowFps(int pid, out int low) => _window.TryGetLow(pid, NowMs(), out low);
 
         /// <summary>当前帧率最高的几个进程。</summary>
         public List<KeyValuePair<int, int>> Top(int count) => _window.Top(NowMs(), count);
@@ -505,23 +763,25 @@ namespace SysDeck.Core
             {
                 var swap0 = SwapChainOf(data);
                 Raw(new PresentRecord(data.TimeStampRelativeMSec, pid, (int)data.ID, task + "/" + op, swap0));
-            }
 
-            lock (_histGate)
-            {
-                // 同一套事件名每秒上千次，键串缓存下来，别每帧拼一个新的（1773fps = 每秒 1773 次分配）
-                if (!_histKeyHit || !string.Equals(task, _histTask, StringComparison.Ordinal) ||
-                    !string.Equals(op, _histOp, StringComparison.Ordinal) || (int)data.ID != _histId)
+                // 直方图只有 dump/对拍要看：正常运行别为它每帧抢一次锁、写一次字典
+                // （165fps × N 个进程，一天下来是几千万次没人读的计数）
+                lock (_histGate)
                 {
-                    _histTask = task;
-                    _histOp = op;
-                    _histId = (int)data.ID;
-                    _histKey = (task.Length == 0 ? "?" : task) + "/" + op + " #" + _histId;
-                    _histKeyHit = true;
-                }
+                    // 同一套事件名每秒上千次，键串缓存下来，别每帧拼一个新的（1773fps = 每秒 1773 次分配）
+                    if (!_histKeyHit || !string.Equals(task, _histTask, StringComparison.Ordinal) ||
+                        !string.Equals(op, _histOp, StringComparison.Ordinal) || (int)data.ID != _histId)
+                    {
+                        _histTask = task;
+                        _histOp = op;
+                        _histId = (int)data.ID;
+                        _histKey = (task.Length == 0 ? "?" : task) + "/" + op + " #" + _histId;
+                        _histKeyHit = true;
+                    }
 
-                _hist.TryGetValue(_histKey, out var n);
-                _hist[_histKey] = n + 1;
+                    _hist.TryGetValue(_histKey, out var n);
+                    _hist[_histKey] = n + 1;
+                }
             }
 
             // swapChain 参数现在只给 dump 用，正常路径不必读 payload（省掉每帧一次字段查找）
@@ -608,7 +868,7 @@ namespace SysDeck.Core
             _stopping = true;
 
             try { _session?.Dispose(); } catch { /* 退出时关不掉就算了 */ }
-            try { _thread.Join(1200); } catch { /* 同上 */ }
+            try { _thread?.Join(1200); } catch { /* 同上 */ }
         }
     }
 }

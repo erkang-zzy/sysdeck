@@ -43,6 +43,9 @@ namespace SysDeck.Core
         private IntPtr _candidate;
         private int _candidateSince;
 
+        /// <summary>自己的进程名：进程活一辈子不会变。以前每秒 GetCurrentProcess() 开一个句柄等 GC 收，纯浪费。</summary>
+        private static readonly string SelfName = Process.GetCurrentProcess().ProcessName;
+
         public GameWatcher()
         {
             _timer = new Timer { Interval = 1000 };
@@ -125,8 +128,7 @@ namespace SysDeck.Core
             // 2. 窗口判据：无标题栏 + 几乎盖满整块屏 + 不是桌面/任务栏/自己
             if (fore == IntPtr.Zero) return;
 
-            var own = Process.GetCurrentProcess();
-            if (!string.IsNullOrEmpty(process) && string.Equals(process, own.ProcessName, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrEmpty(process) && string.Equals(process, SelfName, StringComparison.OrdinalIgnoreCase))
                 return;
 
             // 桌面壳、桌面助手、壁纸层一律排除：光凭"无边框 + 铺满屏"它们全都符合

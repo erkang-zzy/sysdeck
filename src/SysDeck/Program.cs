@@ -2072,14 +2072,14 @@ namespace SysDeck
 
             // 动作面板反复开合：这是唯一的"频繁创建/销毁分层窗口"路径，
             // 分几个节点各记一次，看私有提交是"一次到位的池"还是"每次漏一点"。
-            for (var i = 1; i <= 20; i++)
+            for (var i = 1; i <= 60; i++)
             {
                 main.ShowIsland(main.FindMiniBar() as Form ?? (Form)main);
                 Pump(420);
                 main.CloseIsland();
                 Pump(320);
 
-                if (i == 1 || i == 5 || i == 10 || i == 20) Dump($"面板开合 {i} 次后");
+                if (i == 1 || i == 5 || i == 10 || i == 20 || i == 40 || i == 60) Dump($"面板开合 {i} 次后");
             }
 
             // 详情页开一次：它是另一个玻璃窗，带自己的整帧位图
@@ -2192,8 +2192,17 @@ namespace SysDeck
             log.Check("接管后才点亮按钮", hoverRocket?.GetValue(bar) is true);
 
             // 3. 接管后手不动（连点/双击场景）：不能自己收回
+            //    但条会随"桌面态/游戏态"换宽（游戏态不给图钉和箭头），按钮跟着平移，
+            //    那不是"自己收回"。所以掉了就贴回当前按钮中心再判一次。
             Pump(600);
-            log.Check("接管后手不动保持可点", !Fell());
+            var stayed = !Fell();
+            if (!stayed)
+            {
+                var p = bar.RocketCenterScreen();
+                SetCursorPos(p.X, p.Y);
+                stayed = Glue(bar.RocketCenterScreen, 600);
+            }
+            log.Check("接管后手不动保持可点", stayed, "贴回按钮中心后仍被收回");
 
             // 4. 手一移开就得收回，这样"点完按钮马上去点下层"不漏；点亮和气泡也一起收掉
             SetCursorPos(away.X, away.Y);
@@ -2737,6 +2746,21 @@ namespace SysDeck
                 log.WriteLine($"panel bounds {(panelShot == null ? Rectangle.Empty : panelShot.Bounds)} client {(panelShot == null ? Size.Empty : panelShot.ClientSize)}");
             }
 
+            // CPU 格子上那个下拉：摊开、停在"频率"上，截一张看排版。
+            // 这里不转消息循环：面板有个"鼠标不在上面超过 1.1 秒就收"的看门狗，
+            // 转久了它会把面板关掉，Compose 就抛已释放。
+            if (panelShot is UI.IslandPanel island && panelShot.Visible)
+            {
+                island.DebugShowSubMenu(0, 1);
+                Save(panelShot, Path.Combine(directory, "ui-settings-menu.png"));
+                island.DebugShowSubMenu(0, -1);   // 收起
+
+                // FPS 格子的下拉：现在只有"1% 低帧"一项，勾了长条上就多一个小字
+                island.DebugShowSubMenu(6, 0);
+                Save(panelShot, Path.Combine(directory, "ui-settings-fpsmenu.png"));
+                island.DebugShowSubMenu(6, -1);
+            }
+
             main.CloseIsland();
 
             var centerLog = new System.Text.StringBuilder();
@@ -2862,7 +2886,7 @@ namespace SysDeck
             if (miniBar is UI.MiniBar miniOsd)
             {
                 miniOsd.SetGameMode(true);
-                for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                for (var i = 0; i < 80; i++) { Application.DoEvents(); Thread.Sleep(10); }
                 Save(miniOsd, Path.Combine(directory, "ui-mini-game.png"));
                 Capture(miniOsd, Path.Combine(directory, "ui-mini-game-live.png"));
                 File.WriteAllText(Path.Combine(directory, "ui-mini-game.txt"),
@@ -2871,6 +2895,25 @@ namespace SysDeck
                 for (var i = 0; i < 25; i++) { Application.DoEvents(); Thread.Sleep(10); }
             }
             File.WriteAllText(Path.Combine(directory, "ui-fps.txt"), main.DebugFpsText);
+
+            // 1% Low 的排版：没有游戏能跑的时候，直接喂一串"主值 + 细项"给长条看样子。
+            // 喂完立刻截，不转消息循环——一转主窗的定时刷新就把内容换回真值了。
+            if (miniBar is UI.MiniBar miniLow)
+            {
+                const char sep = '\u001F';
+                miniLow.UpdateItems(
+                    new[] { "CPU 11%", "GPU 21%", "内存 62%", "FPS 165" },
+                    new[] { "CPU 888%", "GPU 888%", "内存 888%", "FPS 8888" },
+                    new[] { "46°" + sep + "2.3G" + sep + "14W", "41°" + sep + "1.6G" + sep + "15W", "", "L142" },
+                    new[] { "88°" + sep + "8.8G" + sep + "888W", "88°" + sep + "8.8G" + sep + "888W", "", "L8888" });
+                Save(miniLow, Path.Combine(directory, "ui-mini-low1.png"));
+
+                miniLow.SetGameMode(true);
+                Save(miniLow, Path.Combine(directory, "ui-mini-low1-game.png"));
+                miniLow.SetGameMode(false);
+
+                for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(10); }
+            }
 
             // 长条箭头 → 四个动作按钮面板（要求：贴长条右上方）
             var actionLog = new System.Text.StringBuilder();
@@ -3386,7 +3429,13 @@ namespace SysDeck
                     // 面板是按逻辑像素画的、实际窗口按 DPI 放大：拿 HeightLogical 反推缩放比，
                     // 别用 DeviceDpi（这个进程里它报的是 96，和真实窗口对不上）
                     var heightField = typeof(UI.IslandPanel).GetField("HeightLogical", priv | System.Reflection.BindingFlags.Static);
-                    var heightLogical = heightField == null ? 0f : (float)heightField.GetRawConstantValue()!;
+                    // 0.1.7 起布局按行累加，HeightLogical 从 const 改成 static readonly：
+                    // 是字面量才取 RawConstantValue，否则按静态字段读值
+                    var heightLogical = heightField == null
+                        ? 0f
+                        : heightField.IsLiteral
+                            ? (float)heightField.GetRawConstantValue()!
+                            : (float)heightField.GetValue(null)!;
                     var scale = heightLogical > 0 ? ptSeg.ClientSize.Height / heightLogical : 1f;
                     var baseIdx = (int)baseField.GetRawConstantValue()!;
                     var r2 = (RectangleF)segRectMethod.Invoke(null, new object[] { 2 })!;
@@ -3782,7 +3831,8 @@ namespace SysDeck
             log.Check("自检 DryRun 下自动清理不动手", cacheOnly.before == cacheOnly.after,
                 $"前={cacheOnly.before} 后={cacheOnly.after}");
 
-            // 自动清理已并入设置面板（M12 起内存窗口里不再有这块），档位与按钮矩形改照设置面板验
+            // 自动清理已并入设置面板（M12 起内存窗口里不再有这块）。0.1.7 把设置页改成行式布局后，
+            // 阈值和间隔从"上下两行"变成"同一行左右两组"，这里跟着改读新的取矩形接口
             var panelType = typeof(UI.IslandPanel);
             const System.Reflection.BindingFlags Stat =
                 System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
@@ -3795,24 +3845,25 @@ namespace SysDeck
                 minArr != null && minArr.Length == 3 && minArr[0] == 15 && minArr[1] == 30 && minArr[2] == 60,
                 minArr == null ? "读不到" : string.Join("/", minArr));
 
-            var chipAt = panelType.GetMethod("AutoChipRect", Stat);
-            var pctTop = (float)(panelType.GetField("AutoPctTop", Stat)?.GetRawConstantValue() ?? 0f);
-            var minTop = (float)(panelType.GetField("AutoMinTop", Stat)?.GetRawConstantValue() ?? 0f);
+            var pctAt = panelType.GetMethod("PctPickRect", Stat);
+            var minAt = panelType.GetMethod("MinPickRect", Stat);
             var contentRight = (float)(panelType.GetField("ContentRight", Stat)?.GetRawConstantValue() ?? 0f);
-            log.Check("反射取到设置面板自动清理区", chipAt != null && pctTop > 0f && minTop > 0f && contentRight > 0f,
+            log.Check("反射取到设置面板自动清理区", pctAt != null && minAt != null && contentRight > 0f,
                 "改名的话下面是空转");
-            if (chipAt != null && pctTop > 0f && minTop > 0f && contentRight > 0f)
+            if (pctAt != null && minAt != null && contentRight > 0f)
             {
-                RectangleF ChipRect(float top, int i) => (RectangleF)chipAt.Invoke(null, new object[] { top, i });
-                var p0 = ChipRect(pctTop, 0); var p1 = ChipRect(pctTop, 1); var p2 = ChipRect(pctTop, 2);
-                var m0 = ChipRect(minTop, 0); var m1 = ChipRect(minTop, 1); var m2 = ChipRect(minTop, 2);
+                RectangleF Pct(int i) => (RectangleF)pctAt.Invoke(null, new object[] { i })!;
+                RectangleF Min(int i) => (RectangleF)minAt.Invoke(null, new object[] { i })!;
+                var p0 = Pct(0); var p1 = Pct(1); var p2 = Pct(2);
+                var m0 = Min(0); var m1 = Min(1); var m2 = Min(2);
                 log.Check("阈值三个单选不重叠", p0.Right <= p1.Left && p1.Right <= p2.Left,
                     $"{p0.Right}/{p1.Left} {p1.Right}/{p2.Left}");
                 log.Check("间隔三个单选不重叠", m0.Right <= m1.Left && m1.Right <= m2.Left,
                     $"{m0.Right}/{m1.Left} {m1.Right}/{m2.Left}");
                 log.Check("单选钮不出内容区", p2.Right <= contentRight && m2.Right <= contentRight,
                     $"阈值右={p2.Right} 间隔右={m2.Right} 内容右={contentRight}");
-                log.Check("阈值行在间隔行上面", p0.Bottom <= m0.Top, $"阈值底={p0.Bottom} 间隔顶={m0.Top}");
+                log.Check("阈值组与间隔组左右不重叠", p2.Right <= m0.Left, $"阈值右={p2.Right} 间隔左={m0.Left}");
+                log.Check("同一行排布", Math.Abs(p0.Y - m0.Y) < 0.5f, $"阈值Y={p0.Y} 间隔Y={m0.Y}");
             }
 
             // 定时阈值清理的显示入口已经搬去设置页，内存页里没有 AutoTitleTop / AutoMinRow 了，
@@ -3851,7 +3902,8 @@ namespace SysDeck
             return Finish(log, directory, "starttest.log");
         }
 
-        private static string SettingsPath => Path.Combine(
+        // 自检跑的配置路径：跑起来之后会切到临时目录的沙盒，这里只是兜底
+        private static string SettingsPath => AppSettings.OverridePath ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SysDeck", "settings.json");
 
         private static Mutex? _testMutex;
@@ -3867,6 +3919,22 @@ namespace SysDeck
             if (!AcquireTestLocks(mode)) return 3;
 
             MemoryOptimizer.DryRun = true;              // 自检只走流程，不真清用户的工作集和系统缓存
+
+            // 把整个配置读写搬到临时目录的沙盒里：自检会真的去点设置页上的开关，
+            // 事后写回文件是堵不住的（点完的写盘可能晚到几秒），干脆让它一开始就读写另一份。
+            // 沙盒先拷一份用户现在的配置：断言里有"当前是置顶态"这种前提，只有照他的真实状态跑才对得上。
+            var sandbox = Path.Combine(directory, "settings.json");
+            try
+            {
+                Directory.CreateDirectory(directory);
+                var real = SettingsPath;
+                if (File.Exists(real)) File.Copy(real, sandbox, true);
+                else if (File.Exists(sandbox)) File.Delete(sandbox);
+            }
+            catch (Exception ex) { Diag.Write("自检沙盒准备失败：" + ex.Message); }
+            AppSettings.OverridePath = sandbox;
+            AppSettings.LockToSandbox = true;   // 这之后任何一次 Save 只要落不到沙盒，就直接放弃
+
             var backup = BackupSettings();
 
             int code;
@@ -3892,23 +3960,31 @@ namespace SysDeck
 
                 // 自检里的真实鼠标点击可能晚一步落进内存窗口（阈值/间隔按钮），把配置又写回去，
                 // 这里比对一次，不一致就再压一遍，别让自检污染用户自己的设置
+                // 2026-12 补：只有一次 280ms 的比对不够——点击循环还在跑的时候，真正的落盘可能更晚，
+                // 结果就是自检跑完用户配置被改（显存/网络/磁盘这类勾选被点掉）。改成连查三轮，最后一轮在 1.2 秒后。
                 if (want.Length > 0)
                 {
+                    foreach (var wait in new[] { 280, 500, 1200 })
+                    {
                     try
                     {
-                        Thread.Sleep(280);
+                        Thread.Sleep(wait);
                         var now = File.Exists(SettingsPath) ? File.ReadAllText(SettingsPath) : string.Empty;
                         if (!string.Equals(now, want, StringComparison.Ordinal))
                         {
                             File.WriteAllText(SettingsPath, want, new System.Text.UTF8Encoding(false));
                             SafeWrite(Path.Combine(Path.GetTempPath(), "sysdeck-settings-restored.log"),
-                                DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  自检结束时配置被点回了，已二次还原。");
+                                DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  自检结束时配置被点回了，已还原。");
                         }
                     }
                     catch { }
+                    }
                 }
 
                 MemoryOptimizer.DryRun = false;
+                // 只放开路径、不放锁：自检进程一直到退出都不许再写用户真实配置
+                // （还原走 RestoreSettings 直接写文件，不经 Save，不受这条影响）
+                AppSettings.OverridePath = null;
                 try { SetCursorPos(_cursorOrigin.X, _cursorOrigin.Y); } catch { }
             }
             return code;
@@ -4114,7 +4190,7 @@ namespace SysDeck
                 Thread.Sleep(1000);
                 monitor.Refresh();
 
-                log.AppendLine($"[{i + 1}s] 前台帧率={monitor.Fps} 来源={monitor.Source} ETW={monitor.EtwDiag}");
+                log.AppendLine($"[{i + 1}s] 前台帧率={monitor.Fps} 1%Low={monitor.Low1} 来源={monitor.Source} ETW={monitor.EtwDiag}");
                 var top = monitor.EtwTop(5);
                 if (top.Count == 0)
                 {
@@ -4159,7 +4235,7 @@ namespace SysDeck
             };
 
             var sec = new System.Text.StringBuilder();
-            sec.AppendLine("sec,fg_pid,fg_name,our_fps,etw_ready,lag_ms,lag_max_ms");
+            sec.AppendLine("sec,fg_pid,fg_name,our_fps,our_1pct_low,etw_ready,lag_ms,lag_max_ms");
             for (var i = 1; i <= seconds; i++)
             {
                 // 一秒里按 100ms 采 10 次（和长条 100ms 的刷新节奏一致），延迟取均值/峰值
@@ -4177,8 +4253,9 @@ namespace SysDeck
                 var name = "?";
                 try { if (pid > 0) name = System.Diagnostics.Process.GetProcessById(pid).ProcessName; } catch { }
                 var has = fps.TryGetFps(pid, out var v);
+                var hasLow = fps.TryGetLowFps(pid, out var low);
                 var lagAvg = lagN > 0 ? lagSum / lagN : -1;
-                sec.AppendLine($"{i},{pid},{name},{(has ? v.ToString() : string.Empty)},{(fps.Ready ? 1 : 0)},{lagAvg:0},{lagMax:0}");
+                sec.AppendLine($"{i},{pid},{name},{(has ? v.ToString() : string.Empty)},{(hasLow ? low.ToString() : string.Empty)},{(fps.Ready ? 1 : 0)},{lagAvg:0},{lagMax:0}");
             }
 
             File.WriteAllText(Path.Combine(directory, "fpsdump-events.csv"), events.ToString(), new System.Text.UTF8Encoding(false));
@@ -4362,9 +4439,77 @@ namespace SysDeck
                 log.Check("只交两帧 → 不给数", !got || fps < 0, $"got={got} 读数={fps}");
             }
 
+            // 17) 1% Low：稳节奏时和主读数一致
+            {
+                var w = new Core.FrameWindow(1000);
+                for (var i = 0; i <= 600; i++) w.Add(71, 0x12000, i * 1000.0 / 60, out _);
+                var t = 600 * 1000.0 / 60;
+                w.TryGet(71, t, out var main);
+                w.TryGetLow(71, t, out var low);
+                log.Check("稳 60fps → 1% Low 也是 60", Math.Abs(main - 60) <= 1 && Math.Abs(low - 60) <= 1,
+                    $"主={main} 1%Low={low}");
+            }
+
+            // 18) 卡顿要被抓到：每 20 帧卡一帧 3 倍时长，平均帧还好看，1% Low 必须掉下来
+            {
+                var w = new Core.FrameWindow(1000);
+                var t = 0.0;
+                for (var i = 0; i < 1200; i++)
+                {
+                    t += i % 20 == 19 ? 3 * 1000.0 / 60 : 1000.0 / 60;
+                    w.Add(73, 0x13000, t, out _);
+                }
+
+                w.TryGet(73, t, out var main);
+                w.TryGetLow(73, t, out var low);
+                log.Check("每 20 帧卡一帧 → 1% Low 明显低于平均", low > 0 && low < main * 0.8,
+                    $"主={main} 1%Low={low}");
+            }
+
+            // 19) 帧太少不给数：二十来帧里"最慢 1%"就是最慢那一帧，会一秒跳一个数
+            {
+                var w = new Core.FrameWindow(1000);
+                for (var i = 0; i < 20; i++) w.Add(75, 0x14000, i * 16.6667, out _);
+                var got = w.TryGetLow(75, 19 * 16.6667, out var low);
+                log.Check("只有 20 帧 → 1% Low 不给数", !got, $"got={got} 读数={low}");
+            }
+
+            // 20) 卡了很久再回来：旧卡顿不能压在接下来几秒的统计上
+            {
+                var w = new Core.FrameWindow(1000);
+                var t = 0.0;
+                for (var i = 0; i < 300; i++, t += 1000.0 / 60) w.Add(77, 0x15000, t, out _);
+                t += 3000;                                   // 切场景卡 3 秒
+                for (var i = 0; i < 200; i++, t += 1000.0 / 60) w.Add(77, 0x15000, t, out _);
+                w.TryGetLow(77, t, out var low);
+                log.Check("卡 3 秒后恢复 → 1% Low 仍是 60（不把卡顿摊进来）", Math.Abs(low - 60) <= 1, $"1%Low={low}");
+            }
+
+            // 21) 高分屏 165Hz 这种快节奏下 1% Low 也要准（不能被桶宽带偏）
+            {
+                var w = new Core.FrameWindow(1000);
+                for (var i = 0; i <= 1000; i++) w.Add(79, 0x16000, i * 1000.0 / 165, out _);
+                w.TryGetLow(79, 1000 * 1000.0 / 165, out var low);
+                log.Check("稳 165fps → 1% Low 也是 165", Math.Abs(low - 165) <= 1, $"1%Low={low}");
+            }
+
+            // 22) 小飞机口径（最慢帧累计占满 1% 时长）：一次长卡顿就吃掉整个 1% 额度，
+            // 读数应该掉到个位数；"最慢 1% 帧求平均"的老算法会把它平均掉，给出 6 左右的假高值
+            {
+                var w = new Core.FrameWindow(1000);
+                var t = 0.0;
+                for (var i = 0; i < 250; i++)
+                {
+                    t += i == 120 ? 500.0 : 1000.0 / 60;
+                    w.Add(81, 0x17000, t, out _);
+                }
+
+                w.TryGetLow(81, t, out var low);
+                log.Check("一次 500ms 卡顿吃掉整个 1% 额度 → 1% Low 掉到个位数", low >= 1 && low <= 4, $"1%Low={low}");
+            }
+
             log.Info("算法说明：帧率 = (窗口内帧数-1)×1000/跨度，跨度取首末帧时间戳，不用墙钟。");
-            return Finish(log, directory, "fpstest.log");
-        }
+            return Finish(log, directory, "fpstest.log");        }
 
         /// <summary>
         /// 和 RTSS（小飞机）对拍：同一段时间里，我们每秒读一次整数帧率，RTSS 共享内存也读一次，
@@ -4598,7 +4743,11 @@ namespace SysDeck
                 var disk = DiskInfo.SystemDrive();
                 writer.WriteLine($"disk {disk.DriveLetter}: {disk.UsedGb:0}/{disk.TotalGb:0} GB {disk.Percent:0}%");
 
-                // 自检不能把用户的开机自启关掉：先记下原状态，测完还原
+                // 自检不能把用户的开机自启关掉；也不能真去建计划任务——安全软件（360 这类）会把
+                // schtasks /create 拦下来弹一个窗，每跑一次回归就要人手点一次。所以这里走沙箱：
+                // 只验"开了能查到、关了能清掉"这套逻辑，系统里的计划任务一个都不碰。
+                AutoStart.Sandbox = true;
+                writer.WriteLine("autostart 沙箱: 只改临时标记，不碰真计划任务");
                 var autoWas = AutoStart.IsEnabled();
                 writer.WriteLine("autostart isEnabled(before): " + autoWas);
                 writer.WriteLine("autostart enable: " + AutoStart.Enable(System.Windows.Forms.Application.ExecutablePath));
@@ -4609,8 +4758,10 @@ namespace SysDeck
                 if (autoWas && !AutoStart.IsEnabled())
                 {
                     AutoStart.Enable(System.Windows.Forms.Application.ExecutablePath);
-                    writer.WriteLine("autostart restored: " + AutoStart.IsEnabled());
+                    writer.WriteLine("autostart restored(沙箱): " + AutoStart.IsEnabled());
                 }
+                AutoStart.Disable();       // 沙箱标记收干净
+                AutoStart.Sandbox = false;
 
                 foreach (var target in CacheCleaner.BuildTargets())
                 {

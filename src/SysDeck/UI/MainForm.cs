@@ -112,6 +112,7 @@ namespace SysDeck.UI{
         /// 同样准也会被看成"反应慢"。这里只做一次字典查表 + 变值才重绘，开销可以忽略。</summary>
          private System.Windows.Forms.Timer? _fpsTimer;
          private int _lastFpsShown = int.MinValue;
+         private int _lastFpsLowShown = int.MinValue;
          private const int VkLeftButton = 0x01;
          private const int VkRightButton = 0x02;
          [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vk);
@@ -148,7 +149,7 @@ namespace SysDeck.UI{
             _tray.MouseDown += (_, _) => _expandGraceUntil = DateTime.Now.AddMilliseconds(1200);
              _tray.BalloonTipClicked += (_, _) => ShowWindow();
              _timer = new System.Windows.Forms.Timer {
-                 Interval = ClampInterval(_settings.SampleIntervalMs) 
+                 Interval = AppSettings.SampleIntervalMs 
             }
             ;
              _timer.Tick += (_, _) => Core.Probe.Run("Sample", Sample);
@@ -163,13 +164,16 @@ namespace SysDeck.UI{
             ;
              _topWatch.Tick += (_, _) => Core.Probe.Run("ReinforceTopMost", ReinforceTopMost);
              _topWatch.Start();
-             // 截图遮罩检测：200ms 探一次，遮罩压着长条时停掉置顶重申（不让 800ms 那一推跳到遮罩上打断框选），遮罩消失自动恢复
+             // 截图遮罩检测：500ms 探一次（要枚举顶层窗口 + 对覆盖窗口开进程拿名字，
+             // 原 200ms 太密；遮罩停留总在秒级，500ms 反应一样看不出差别），
+             // 遮罩压着长条时停掉置顶重申（不让 800ms 那一推跳到遮罩上打断框选），遮罩消失自动恢复
              _captureWatch = new System.Windows.Forms.Timer {
-                 Interval = 200 
+                 Interval = 500 
             }
             ;
              _captureWatch.Tick += (_, _) => Core.Probe.Run("CaptureOverlay", CheckCaptureOverlay);
              _captureWatch.Start();
+             // FPS 读数：100ms 一次（原来注释写 250ms，实际一直是 100，按实际写清楚）
              _fpsTimer = new System.Windows.Forms.Timer {
                  Interval = 100 
             }
@@ -366,27 +370,9 @@ namespace SysDeck.UI{
          protected override bool AllowActivation => true;
          public bool IsTopMost => TopMost;
          public void SetDisplayOption(string key, bool value) {
-             switch (key) {
-                 case "cpu": _settings.ShowCpu = value;
-                 break;
-                 case "gpu": _settings.ShowGpu = value;
-                 break;
-                 case "ram": _settings.ShowRam = value;
-                 break;
-                 case "vram": _settings.ShowVram = value;
-                 break;
-                 case "net": _settings.ShowNetwork = value;
-                 break;
-                 case "disk": _settings.ShowDisk = value;
-                 break;
-                 case "threads": _settings.ShowThreads = value;
-                 break;
-                 case "fps": _settings.ShowFps = value;
-                 break;
-                 case "latency": _settings.ShowLatency = value;
-                 break;
-                 
-            }
+             // 注册表是唯一事实：键找不到就当没点过，别静默改别的项
+             Metrics.ByKey(key)?.Set(_settings, value);
+            Metrics.SubByKey(key)?.Set(_settings, value);
              _settings.Save();
              RelayoutWindow();
              RefreshMiniItems();
@@ -443,9 +429,9 @@ namespace SysDeck.UI{
             }
              
         }
+         /// <summary>采样间隔固定 3 秒，这里只留给老调用点对齐计时器用。</summary>
          public void SetInterval(int intervalMs) {
-             _settings.SampleIntervalMs = ClampInterval(intervalMs);
-             _timer.Interval = _settings.SampleIntervalMs;
+             _timer.Interval = AppSettings.SampleIntervalMs;
              _settings.Save();
              
         }
@@ -746,7 +732,6 @@ namespace SysDeck.UI{
             return root;
         }
 
-         private static int ClampInterval(int value) => Num.Clamp(value, 500, 5000);
          /// <summary>小长条右键菜单复用主菜单（在长条上右键也能直接操作）。</summary>
          public void ShowContextMenu(Form owner, Point location) => _trayMenu.Show(owner, location);
          /// <summary>        /// 长条上的六个动作；序号和面板底排一致        /// （0 一键加速 / 1 内存优化 / 2 清缓存 / 3 设置 / 4 放至托盘 / 5 退出），第 0 格在面板里自己处理。        /// </summary>
@@ -877,7 +862,7 @@ namespace SysDeck.UI{
          // ---------- 采样 ----------        
         private void Sample() {
              Core.Probe.Run("Sample/磁盘", () => _disk = DiskInfo.SystemDrive());
-             Core.Probe.Run("Sample/FPS", () => _fps.Refresh());
+             // FPS 交给 FpsTick（100ms 一次，从不暂停），这里不再重入同一个读取
              // 桌面美化类软件（如 360 桌面）会用全屏透明层压住其它窗口，这里定期把置顶重新抬一次            
             if (++_tick % 15 == 0) EnsureOnTop();
              TrimSelfIfDue();
@@ -903,7 +888,7 @@ namespace SysDeck.UI{
          /// <summary>传感器就绪前的快速刷新：只跑不依赖驱动的读数，让数字立刻有值。</summary>
          private void SampleFast() {
              Core.Probe.Run("Fast/磁盘", () => _disk = DiskInfo.SystemDrive());
-             Core.Probe.Run("Fast/FPS", () => _fps.Refresh());
+             // FPS 不在这儿刷：FpsTick 每 100ms 已经在刷，这里再来一次纯属重入
              if (_ball is {
                  IsDisposed: false 
             }
@@ -943,7 +928,7 @@ namespace SysDeck.UI{
                     // 读数线程不能因为一次驱动异常就退出
                 }
 
-                var wait = Math.Max(200, _settings.SampleIntervalMs);
+                var wait = Math.Max(200, AppSettings.SampleIntervalMs);
                 for (var slept = 0; slept < wait && !_readerStop; slept += 50) Thread.Sleep(50);
             }
         }
@@ -967,9 +952,14 @@ namespace SysDeck.UI{
          /// 目的只有一个：读数变的那一下能马上上屏，而不是等下一个整秒采样把人看着急。
          /// </summary>
          private void FpsTick() {
+             _fps.WantLow = _settings.ShowFpsLow;   // 没勾 1% Low 就不让 ETW 逐帧落桶
              _fps.Refresh();
-             if (_fps.Fps == _lastFpsShown) return;
+
+             // 1% Low 和主读数走同一趟刷新：只盯着 Fps 变化的话，
+             // 帧率很稳、卡顿在变的时候（1% Low 才是要看的那一项）长条根本不动。
+             if (_fps.Fps == _lastFpsShown && _fps.Low1 == _lastFpsLowShown) return;
              _lastFpsShown = _fps.Fps;
+             _lastFpsLowShown = _fps.Low1;
              RefreshMiniItems();
              
         }
@@ -986,25 +976,66 @@ namespace SysDeck.UI{
              _mini?.UpdateItems(items, templates, extras, extraTemplates);
              
         }
-         /// <summary>温度露过一次之后就一直留出位置：驱动临时读不到时不让长条忽窄忽宽。</summary>
-         private bool _cpuTempSeen;
-         private bool _gpuTempSeen;
-         private void PushTemp(float temp, bool cpu, List<string> extras, List<string> extraTemplates) {
-             var seen = cpu ? _cpuTempSeen : _gpuTempSeen;
-             if (temp > 0f) {
-                 seen = true;
-                 if (cpu) _cpuTempSeen = true;
-                 else _gpuTempSeen = true;
-                 
-            }
-             extras.Add(temp > 0f ? $"{temp:0}°" : string.Empty);
-             extraTemplates.Add(seen ? "88°" : string.Empty);
-             
-        }
-         private static void PushNoTemp(List<string> extras, List<string> extraTemplates) {
+        /// <summary>
+        /// 按勾选拼"副值"：45°|4.2G|62W，谁勾了谁上，用 \u001F 分开（长条那边摆成 2×2）。
+         /// 模板同步拼一份（88°|8.8G|888W），宽度按模板走，数值怎么跳长条都不宽不窄。
+         /// </summary>
+         private void PushSubs(MetricKind chip, int temp, bool tempStale, List<string> extras, List<string> extraTemplates) {
+             var st = _settings;
+
+             string Value(SubMetricDef def) => def.Key switch {
+                 "cpu.temp" or "gpu.temp" => tempStale || temp <= 0 ? string.Empty : $"{temp}°",
+                 "cpu.freq" => CpuClock.CurrentMhz() is var mhz && mhz > 0 ? $"{mhz / 1000.0:0.0}G" : string.Empty,
+                 "gpu.freq" => GpuNvml.ClockMhz() is var gmhz && gmhz > 0
+                     ? $"{gmhz / 1000.0:0.0}G"
+                     : _monitor != null && _monitor.GpuClockMhz > 0 ? $"{_monitor.GpuClockMhz / 1000.0:0.0}G" : string.Empty,
+                 "gpu.power" => GpuNvml.PowerWatt() is var watt && watt > 0
+                     ? $"{watt}W"
+                     : _monitor != null && _monitor.GpuPowerW > 0 ? $"{_monitor.GpuPowerW:0}W" : string.Empty,
+                 "cpu.power" => CpuRapl.Watts is var cpuW && cpuW >= 0 ? $"{cpuW:0}W" : string.Empty,
+                 _ => string.Empty
+             };
+
+             var values = new List<string>();
+             var samples = new List<string>();
+             foreach (var def in Metrics.SubsOf(chip)) {
+                 if (!def.Get(st) || !def.Available()) continue;
+
+                 // 勾了就占位，不管这一刻有没有值。
+                 // 以前是"有值才占宽"，于是第一个值到的时候条会突然变宽、整条重新居中，
+                 // 鼠标没动却相对按钮"离开"了——穿透的武装被这一下打断，看着就是条抽一下。
+                 values.Add(Value(def));
+                 samples.Add(def.Sample);   // 宽度按最宽的样子占好，空位只留白不留点
+             }
+
+             const char sep = '\u001F';
+             extras.Add(string.Join(sep.ToString(), values));
+             extraTemplates.Add(string.Join(sep.ToString(), samples));
+         }
+
+         private void PushNoTemp(List<string> extras, List<string> extraTemplates) {
              extras.Add(string.Empty);
              extraTemplates.Add(string.Empty);
              
+        }
+
+        /// <summary>
+        /// FPS 后面的 1% Low：和温度/功耗同一套小字，跟在 FPS 数字右边。
+        /// 勾了就占位（哪怕这一秒还没算出数），长条不会在第一次出数时突然变宽。
+        /// </summary>
+        private void PushFpsSubs(List<string> extras, List<string> extraTemplates) {
+            var values = new List<string>();
+            var samples = new List<string>();
+            foreach (var def in Metrics.SubsOf(MetricKind.Fps)) {
+                if (!def.Get(_settings)) continue;
+
+                values.Add(_fps.Low1 >= 1 ? $"L{_fps.Low1}" : string.Empty);
+                samples.Add(def.Sample);
+            }
+
+            const char sep = '\u001F';
+            extras.Add(string.Join(sep.ToString(), values));
+            extraTemplates.Add(string.Join(sep.ToString(), samples));
         }
          private string[] BuildMiniItems(out string[] templates, out string[] extras, out string[] extraTemplates) {
              var items = new List<string>();
@@ -1012,73 +1043,84 @@ namespace SysDeck.UI{
              var ext = new List<string>();
              var extMax = new List<string>();
              var m = _monitor;
-             if (_settings.ShowCpu) {
-                 var cpu = CpuPercent;
-                 items.Add(cpu >= 0 ? $"CPU {cpu:0}%" : "CPU --");
-                 max.Add("CPU 888%");
-                 PushTemp(m == null || m.CpuStale ? 0f : m.CpuTemp, true, ext, extMax);
-                 
-            }
-             if (_settings.ShowGpu) {
-                 items.Add(m == null || m.GpuStale ? "GPU --" : $"GPU {m.GpuLoad:0}%");
-                 max.Add("GPU 888%");
-                 PushTemp(m == null || m.GpuStale ? 0f : m.GpuTemp, false, ext, extMax);
-                 
-            }
-             if (_settings.ShowVram) {
-                 var ok = m != null && !m.GpuStale && m.VramTotalMb > 1f;
-                 var vram = m;
-                 items.Add(ok
-                     ? $"显存 {vram!.VramUsedMb / 1024f:0.0}/{vram.VramTotalMb / 1024f:0}G"
-                     : "显存 --");
-                 max.Add("显存 88.8/88G");
-                 PushNoTemp(ext, extMax);
-                 
-            }
-             if (_settings.ShowRam) {
-                 items.Add($"内存 {RamPercent}%");
-                 max.Add("内存 888%");
-                 PushNoTemp(ext, extMax);
-                 
-            }
-             if (_settings.ShowNetwork) {
-                 items.Add($"↓{NetworkMonitor.FormatSpeed(_network.DownBytesPerSec)} ↑{NetworkMonitor.FormatSpeed(_network.UpBytesPerSec)}");
-                 max.Add("↓888.8 MB/s ↑888.8 MB/s");
-                 PushNoTemp(ext, extMax);
-                 
-            }
-             if (_settings.ShowDisk) {
-                 items.Add($"{_disk.DriveLetter}: {_disk.Percent:0}%");
-                 max.Add($"{_disk.DriveLetter}: 888%");
-                 PushNoTemp(ext, extMax);
-                 
-            }
-             if (_settings.ShowFps) {
-                 items.Add(_fps.Fps >= 0 ? $"FPS {_fps.Fps}" : "FPS --");
-                 max.Add("FPS 8888");   // 高帧游戏会到四位数，模板按四位留宽，长条才不会跳宽
-                 PushNoTemp(ext, extMax);
-                 
-            }
-             if (_settings.ShowLatency) {
-                 items.Add(_latency.Ms >= 0 ? $"延迟 {_latency.Ms}ms" : "延迟 --");
-                 max.Add("延迟 888ms");
-                 PushNoTemp(ext, extMax);
-                 
-            }
+
+             // 顺序和"显示哪些"全交给注册表：这里只负责把每一项的数取出来。
+             // 以后加一项指标 = Metrics.All 加一行 + 这里加一支 case，不用再动别的。
+             foreach (var def in Metrics.All) {
+                 if (!def.Get(_settings)) continue;
+
+                 switch (def.Kind) {
+                     case MetricKind.Cpu: {
+                         var cpu = CpuPercent;
+                         items.Add(cpu >= 0 ? $"CPU {cpu:0}%" : "CPU --");
+                         max.Add(def.Sample);
+                         PushSubs(MetricKind.Cpu, (int)(m == null || m.CpuStale ? 0f : m.CpuTemp), m == null || m.CpuStale, ext, extMax);
+                         break;
+                     }
+                     case MetricKind.Gpu: {
+                         items.Add(m == null || m.GpuStale ? "GPU --" : $"GPU {m.GpuLoad:0}%");
+                         max.Add(def.Sample);
+                         PushSubs(MetricKind.Gpu, (int)(m == null || m.GpuStale ? 0f : m.GpuTemp), m == null || m.GpuStale, ext, extMax);
+                         break;
+                     }
+                     case MetricKind.Vram: {
+                         var ok = m != null && !m.GpuStale && m.VramTotalMb > 1f;
+                         var vram = m;
+                         items.Add(ok
+                             ? $"显存 {vram!.VramUsedMb / 1024f:0.0}/{vram.VramTotalMb / 1024f:0}G"
+                             : "显存 --");
+                         max.Add(def.Sample);
+                         PushNoTemp(ext, extMax);
+                         break;
+                     }
+                     case MetricKind.Ram:
+                         items.Add($"内存 {RamPercent}%");
+                         max.Add(def.Sample);
+                         PushNoTemp(ext, extMax);
+                         break;
+                     case MetricKind.Network:
+                         items.Add($"↓{NetworkMonitor.FormatSpeed(_network.DownBytesPerSec)} ↑{NetworkMonitor.FormatSpeed(_network.UpBytesPerSec)}");
+                         max.Add(def.Sample);
+                         PushNoTemp(ext, extMax);
+                         break;
+                     case MetricKind.Disk:
+                         items.Add($"{_disk.DriveLetter}: {_disk.Percent:0}%");
+                         max.Add($"{_disk.DriveLetter}: 888%");
+                         PushNoTemp(ext, extMax);
+                         break;
+                     case MetricKind.Fps:
+                         items.Add(_fps.Fps >= 0 ? $"FPS {_fps.Fps}" : "FPS --");
+                         max.Add(def.Sample);   // 高帧游戏会到四位数，模板按四位留宽，长条才不会跳宽
+                         PushFpsSubs(ext, extMax);
+                         break;
+                     case MetricKind.Latency:
+                         items.Add(_latency.Ms >= 0 ? $"延迟 {_latency.Ms}ms" : "延迟 --");
+                         max.Add(def.Sample);
+                         PushNoTemp(ext, extMax);
+                         break;
+                 }
+             }
+
              templates = max.ToArray();
              extras = ext.ToArray();
              extraTemplates = extMax.ToArray();
              return items.ToArray();
              
         }
-         /// <summary>        /// 每 5 分钟把自身的工作集收一收（.NET 空闲时不会主动还内存，看着占用很高）。        /// </summary>
+         /// <summary>        /// 十分钟看一眼自身工作集，超过 80MB 就把页面交还给系统（数字维持在用户熟悉的量级）。        /// </summary>
          private void TrimSelfIfDue() {
-             if ((DateTime.Now - _lastTrimAt).TotalSeconds < 300) return;
+             // 以前是每 5 分钟无条件 GC.Collect(Forced, blocking) + WaitForPendingFinalizers + EmptyWorkingSet，
+             // 等于在 UI 线程上同步等一次全量 GC —— 这就是"每 5 分钟固定卡一下"的由来。
+             // 现在 10 分钟一次、只有真涨上去才动，并且把最卡的那步换成非阻塞 GC：
+             // EmptyWorkingSet 留着（它不回收内存，只是把页面交给系统 standby，再访问是微秒级软缺页），
+             // 任务管理器里那个数字才停在用户熟悉的六七十兆，而不是一路涨到一百二。
+             if ((DateTime.Now - _lastTrimAt).TotalMinutes < 10) return;
              _lastTrimAt = DateTime.Now;
              try {
-                 GC.Collect(2, GCCollectionMode.Forced, true, true);
-                 GC.WaitForPendingFinalizers();
-                 MemoryOptimizer.TrimProcess(System.Diagnostics.Process.GetCurrentProcess().Id, out _);
+                 using var me = System.Diagnostics.Process.GetCurrentProcess();
+                 if (me.WorkingSet64 < 80L * 1024 * 1024) return;   // 本来就干净，别白折腾
+                 GC.Collect(2, GCCollectionMode.Optimized, false, false);
+                 MemoryOptimizer.TrimProcess(me.Id, out _);
                  
             } catch {
                  // 收内存失败不影响功能            

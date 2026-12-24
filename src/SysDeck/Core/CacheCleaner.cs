@@ -145,9 +145,20 @@ namespace SysDeck.Core
                 };
 
                 using var process = Process.Start(info)!;
-                var output = process.StandardOutput.ReadToEnd();
-                process.WaitForExit();
-                return output.Contains("RUNNING");
+
+                // 两条流必须并行读：顺序 ReadToEnd 的写法，子进程把 stderr 写满 4KB 管道后
+                // 两边互等，这个调用就永远不返回（而且原来 WaitForExit 也没超时）。
+                var stdout = process.StandardOutput.ReadToEndAsync();
+                var stderr = process.StandardError.ReadToEndAsync();
+
+                if (!process.WaitForExit(3000))
+                {
+                    try { process.Kill(); } catch { }
+                    return false;
+                }
+
+                var output = stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult();
+                return output.IndexOf("RUNNING", StringComparison.Ordinal) >= 0;
             }
             catch
             {

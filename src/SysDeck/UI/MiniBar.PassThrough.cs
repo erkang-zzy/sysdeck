@@ -56,6 +56,9 @@ namespace SysDeck.UI
         private PtZone _ptZone = PtZone.None;   // 正在驻留 / 已武装的按钮
         private int _ptArmedAt;
         private static int _ptLogWrites;     // 本次进程写了多少行，用来定期看日志大小
+        private static readonly bool _ptLogOn =          // 环境变量 SYSDeck_LOG=1 时所有档位都留痕
+            string.Equals(Environment.GetEnvironmentVariable("SYSDeck_LOG"), "1", StringComparison.Ordinal);
+        private static bool _ptLogSmart;                 // 当前档位是不是 2（智能档）：PtLog 是静态方法，借这个镜像看档位
 
         private const int GwlExStyle = -20;
         private const int WsExTransparent = 0x00000020;
@@ -89,6 +92,10 @@ namespace SysDeck.UI
         /// <summary>穿透的现场流水：只在切换时写一行，平时不产生日志。</summary>
         private static void PtLog(string msg)
         {
+            // 只有智能档（2 档，唯一带"驻留 + 计时"逻辑的那档）才常态留痕，
+            // 其余档位一次都不写；要排查任何档位就设环境变量 SYSDeck_LOG=1 全开。
+            if (!_ptLogOn && !_ptLogSmart) return;
+
             try
             {
                 var path = PtLogPath;
@@ -117,6 +124,7 @@ namespace SysDeck.UI
         private void PtInit()
         {
             _ptMode = PtModeNow();
+            _ptLogSmart = _ptMode == 2;   // 只有智能档常态留痕（PtLog 是静态的，用这个镜像判断）
             _ptTickNow = _ptMode == 2 ? PtTickMs : PtIdleTickMs;
             _ptWatch = new Timer { Interval = _ptTickNow };
             _ptWatch.Tick += (_, _) => Core.Probe.Run("PtTick", PtTick);
@@ -177,6 +185,7 @@ namespace SysDeck.UI
             {
                 PtLog($"档位 {AppSettings.PenetrateName(_ptMode)} → {AppSettings.PenetrateName(mode)}");
                 _ptMode = mode;
+                _ptLogSmart = mode == 2;
             }
 
             PtTickInterval(mode);
@@ -255,6 +264,9 @@ namespace SysDeck.UI
                 var still = inside ? PtZoneAt(logical, PtLeavePadPx) : PtZone.None;
                 if (still == PtZone.None)
                 {
+                    // 带上矩形和落点：排查"手没动却掉了穿透"时，一眼能看出是条挪了还是真离开了
+                    PtLog($"离开前 rect={PtScreenRect()} 光标={cursor} 逻辑={logical:0.0},{logical:0.0} " +
+                          $"inside={inside} zone={_ptZone} 在按钮上={PtZoneAt(logical, PtLeavePadPx)}");
                     PtDisarm("光标离开按钮");
                     return;
                 }

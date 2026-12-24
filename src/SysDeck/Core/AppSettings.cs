@@ -1,4 +1,5 @@
-﻿using System;
+using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -8,8 +9,11 @@ namespace SysDeck.Core
 {
     public sealed class AppSettings
     {
-        // 采样间隔固定在 3 秒（设置里不再开放，保留字段只为兼容老配置）
-        public int SampleIntervalMs { get; set; } = 3000;
+        /// <summary>
+        /// 采样间隔固定在 3 秒：设置里不再开放，只留一个常量给计时器用。
+        /// 老配置里的 SampleIntervalMs 照样能读，但值不采信——免得以前存下的怪值把刷新节奏带偏。
+        /// </summary>
+        public const int SampleIntervalMs = 3000;
 
         public bool TopMost { get; set; } = false;   // 默认不置顶：小长条上的图钉也在同一个开关上
 
@@ -52,7 +56,17 @@ namespace SysDeck.Core
         public bool ShowNetwork { get; set; } = true;
         public bool ShowDisk { get; set; } = true;
         public bool ShowThreads { get; set; } = true;
+        /// <summary>CPU / GPU 的细项：温度、频率、功耗，各自独立开关（默认只开温度）。</summary>
+        public bool ShowCpuTemp { get; set; } = true;
+        public bool ShowCpuFreq { get; set; }
+        public bool ShowCpuPower { get; set; }
+        public bool ShowGpuTemp { get; set; } = true;
+        public bool ShowGpuFreq { get; set; }
+        public bool ShowGpuPower { get; set; }
         public bool ShowFps { get; set; } = true;
+
+        /// <summary>FPS 后面的 1% Low（最慢的帧占满 1% 时长折算的帧率，小飞机同口径）。默认不显示，自己去 FPS 的下拉里勾。</summary>
+        public bool ShowFpsLow { get; set; }
         public bool ShowLatency { get; set; } = true;
 
         /// <summary>阈值自动清理：默认关闭，内存占用到 85% 才清，两次之间至少隔 30 分钟。</summary>
@@ -93,9 +107,160 @@ namespace SysDeck.Core
         public int MiniX { get; set; } = -1;
         public int MiniY { get; set; } = -1;
 
-        private static string FilePath => Path.Combine(
+        /// <summary>
+        /// 自检期间把这台机器指到临时目录：所有读写都落到 %TEMP% 的沙盒里，
+        /// 用户自己的 settings.json 一个字节都不碰（自检会真的去点开关，事后写回堵不住）。
+        /// </summary>
+        internal static string? OverridePath;
+
+        /// <summary>
+        /// 自检期间置 true：这时若 OverridePath 已被清空（还指向真实配置），Save 直接放弃。
+        /// 成本只有一次布尔判断，却能彻底断掉"自检把开关写进用户配置"这条路。
+        /// </summary>
+        internal static bool LockToSandbox;
+
+        private static string FilePath => OverridePath ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "SysDeck", "settings.json");
+
+        // ---------- 字段表 ----------
+        // 以前 Load 里一段 switch、Save 里四十行 Append 手写，加一个显示项要同时改四五个地方
+        // （属性 / Load / Save / Metrics），漏一处就是"开关点了不记住"这种玄学 bug。
+        // 现在只有这一张表：加字段＝加一行，读写一起生效，JSON 名字只写一次。
+
+        private sealed class FieldDef
+        {
+            public string Key = string.Empty;
+            public Action<AppSettings, string> Set = (_, _) => { };
+            public Func<AppSettings, string> Get = _ => "null";
+            /// <summary>false＝只读不写（老版本字段，读来做迁移，往后不再输出）。</summary>
+            public bool Save = true;
+        }
+
+        private static FieldDef Flag(string key, Func<AppSettings, bool> get, Action<AppSettings, bool> set) => new()
+        {
+            Key = key,
+            Set = (s, raw) =>
+            {
+                if (raw == "true") set(s, true);
+                else if (raw == "false") set(s, false);
+            },
+            Get = s => get(s) ? "true" : "false"
+        };
+
+        private static FieldDef Num(string key, Func<AppSettings, int> get, Action<AppSettings, int> set,
+            int min = int.MinValue, int max = int.MaxValue) => new()
+        {
+            Key = key,
+            Set = (s, raw) =>
+            {
+                if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v))
+                    set(s, v < min ? min : v > max ? max : v);
+            },
+            Get = s => get(s).ToString(CultureInfo.InvariantCulture)
+        };
+
+        private static FieldDef Real(string key, Func<AppSettings, double> get, Action<AppSettings, double> set,
+            double min, double max) => new()
+        {
+            Key = key,
+            Set = (s, raw) =>
+            {
+                if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var v))
+                    set(s, v < min ? min : v > max ? max : v);
+            },
+            Get = s => get(s).ToString("0.####", CultureInfo.InvariantCulture)
+        };
+
+        private static readonly FieldDef[] Schema =
+        {
+            // 老字段：只读不写。值不使用，留着是为了让老配置里的这一行不至于被当成坏数据。
+            new() { Key = "SampleIntervalMs", Set = (_, _) => { }, Save = false },
+
+            Flag("TopMost", s => s.TopMost, (s, v) => s.TopMost = v),
+            Flag("PinDefaulted", s => s.PinDefaulted, (s, v) => s.PinDefaulted = v),
+            Flag("MiniPinned", s => s.MiniPinned, (s, v) => s.MiniPinned = v),
+            Flag("MiniPinnedSet", s => s.MiniPinnedSet, (s, v) => s.MiniPinnedSet = v),
+            Num("Theme", s => s.Theme, (s, v) => s.Theme = v, 0, 2),
+
+            Num("TaskbarGlassMode", s => s.TaskbarGlassMode, (s, v) => s.TaskbarGlassMode = v, 0, 3),
+            Flag("TaskbarEnabled", s => s.TaskbarEnabled, (s, v) => s.TaskbarEnabled = v),
+            Flag("TaskbarLine", s => s.TaskbarLine, (s, v) => s.TaskbarLine = v),
+            Num("TbOnDesktop", s => s.TbOnDesktop, (s, v) => s.TbOnDesktop = v, -1, 3),
+            Num("TbOnWindow", s => s.TbOnWindow, (s, v) => s.TbOnWindow = v, -1, 3),
+            Num("TbOnMax", s => s.TbOnMax, (s, v) => s.TbOnMax = v, -1, 3),
+            Num("TbOnStart", s => s.TbOnStart, (s, v) => s.TbOnStart = v, -1, 3),
+            Num("TbOnSearch", s => s.TbOnSearch, (s, v) => s.TbOnSearch = v, -1, 3),
+            Num("TbOnTaskView", s => s.TbOnTaskView, (s, v) => s.TbOnTaskView = v, -1, 3),
+            Num("TbOnBattery", s => s.TbOnBattery, (s, v) => s.TbOnBattery = v, -1, 3),
+
+            Real("Opacity", s => s.Opacity, (s, v) => s.Opacity = v, MinOpacity, 1.0),
+
+            Flag("ShowCpu", s => s.ShowCpu, (s, v) => s.ShowCpu = v),
+            Flag("ShowGpu", s => s.ShowGpu, (s, v) => s.ShowGpu = v),
+            Flag("ShowRam", s => s.ShowRam, (s, v) => s.ShowRam = v),
+            Flag("ShowVram", s => s.ShowVram, (s, v) => s.ShowVram = v),
+            Flag("ShowNetwork", s => s.ShowNetwork, (s, v) => s.ShowNetwork = v),
+            Flag("ShowDisk", s => s.ShowDisk, (s, v) => s.ShowDisk = v),
+            Flag("ShowThreads", s => s.ShowThreads, (s, v) => s.ShowThreads = v),
+            Flag("ShowCpuTemp", s => s.ShowCpuTemp, (s, v) => s.ShowCpuTemp = v),
+            Flag("ShowCpuFreq", s => s.ShowCpuFreq, (s, v) => s.ShowCpuFreq = v),
+            Flag("ShowCpuPower", s => s.ShowCpuPower, (s, v) => s.ShowCpuPower = v),
+            Flag("ShowGpuTemp", s => s.ShowGpuTemp, (s, v) => s.ShowGpuTemp = v),
+            Flag("ShowGpuFreq", s => s.ShowGpuFreq, (s, v) => s.ShowGpuFreq = v),
+            Flag("ShowGpuPower", s => s.ShowGpuPower, (s, v) => s.ShowGpuPower = v),
+            Flag("ShowFps", s => s.ShowFps, (s, v) => s.ShowFps = v),
+            Flag("ShowFpsLow", s => s.ShowFpsLow, (s, v) => s.ShowFpsLow = v),
+            Flag("ShowLatency", s => s.ShowLatency, (s, v) => s.ShowLatency = v),
+
+            // 老配置只有开/关两档：开过的直接迁移成"智能穿透"，不追究历史值；往后只写 PenetrateMode
+            new()
+            {
+                Key = "PenetrateEnabled",
+                Save = false,
+                Set = (s, raw) =>
+                {
+                    if (raw == "true") s.PenetrateMode = 2;
+                    else if (raw == "false" && s.PenetrateMode == 0) s.PenetrateMode = 0;
+                }
+            },
+            // 穿透档位自己收口：先判非法再钳，别让 7 这种垃圾值被"钳"成智能穿透
+            new()
+            {
+                Key = "PenetrateMode",
+                Set = (s, raw) =>
+                {
+                    if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v))
+                        s.PenetrateMode = PenetrateClamp(v);
+                },
+                Get = s => PenetrateClamp(s.PenetrateMode).ToString(CultureInfo.InvariantCulture)
+            },
+
+            Flag("AutoCleanEnabled", s => s.AutoCleanEnabled, (s, v) => s.AutoCleanEnabled = v),
+            Num("AutoCleanPercent", s => s.AutoCleanPercent, (s, v) => s.AutoCleanPercent = v, 50, 99),
+            Num("AutoCleanIntervalMin", s => s.AutoCleanIntervalMin, (s, v) => s.AutoCleanIntervalMin = v, 1, 720),
+
+            Num("WindowX", s => s.WindowX, (s, v) => s.WindowX = v, -1, 100000),
+            Num("WindowY", s => s.WindowY, (s, v) => s.WindowY = v, -1, 100000),
+            Num("BallX", s => s.BallX, (s, v) => s.BallX = v, -1, 100000),
+            Num("BallY", s => s.BallY, (s, v) => s.BallY = v, -1, 100000),
+            Num("BallEdge", s => s.BallEdge, (s, v) => s.BallEdge = v, 0, 3),
+            Num("MiniX", s => s.MiniX, (s, v) => s.MiniX = v, -1, 100000),
+            Num("MiniY", s => s.MiniY, (s, v) => s.MiniY = v, -1, 100000)
+        };
+
+        /// <summary>底板透明度下限：再低就看不清字了，配置里写了 0 也拉回这里。</summary>
+        public const double MinOpacity = 0.35;
+
+        /// <summary>key → 字段，建一次就够；表里有重复 key 时后面的覆盖前面的。</summary>
+        private static readonly Dictionary<string, FieldDef> ByKey = BuildIndex();
+
+        private static Dictionary<string, FieldDef> BuildIndex()
+        {
+            var map = new Dictionary<string, FieldDef>(StringComparer.Ordinal);
+            foreach (var def in Schema) map[def.Key] = def;
+            return map;
+        }
 
         private static readonly Regex Field = new Regex(
             "\"([A-Za-z]+)\"\\s*:\\s*(true|false|-?[0-9]+(?:\\.[0-9]+)?)",
@@ -104,66 +269,45 @@ namespace SysDeck.Core
         public static AppSettings Load()
         {
             var settings = new AppSettings();
+            var bad = 0;
+
             try
             {
-                if (!File.Exists(FilePath)) return settings;
+                if (!File.Exists(FilePath))
+                {
+                    // 全新安装：不跑迁移，直接按默认值起（迁移只针对老配置里缺字段的情况）
+                    return settings;
+                }
 
+                // 逐字段容错：以前一个畸形数字会让 int.Parse 抛出去，外层一口吞掉，
+                // 后面所有字段全部丢掉（位置、开关、主题一起回默认）。现在错一个只跳过一个。
                 foreach (Match match in Field.Matches(File.ReadAllText(FilePath)))
                 {
-                    var key = match.Groups[1].Value;
-                    var raw = match.Groups[2].Value;
-                    var isBool = raw == "true" || raw == "false";
-                    var isInt = !isBool && raw.IndexOf('.') < 0;
-
-                    switch (key)
+                    if (!ByKey.TryGetValue(match.Groups[1].Value, out var def)) continue;
+                    try
                     {
-                        case "SampleIntervalMs": if (isInt) settings.SampleIntervalMs = int.Parse(raw); break;
-                        case "TopMost": if (isBool) settings.TopMost = raw == "true"; break;
-                        case "PinDefaulted": if (isBool) settings.PinDefaulted = raw == "true"; break;
-                        case "MiniPinned": if (isBool) settings.MiniPinned = raw == "true"; break;
-                        case "MiniPinnedSet": if (isBool) settings.MiniPinnedSet = raw == "true"; break;
-                        case "Theme": if (isInt) settings.Theme = int.Parse(raw); break;
-                        case "TaskbarGlassMode": if (isInt) settings.TaskbarGlassMode = int.Parse(raw); break;
-                        case "TaskbarEnabled": if (isBool) settings.TaskbarEnabled = raw == "true"; break;
-                        case "TaskbarLine": if (isBool) settings.TaskbarLine = raw == "true"; break;
-                        case "TbOnDesktop": if (isInt) settings.TbOnDesktop = int.Parse(raw); break;
-                        case "TbOnWindow": if (isInt) settings.TbOnWindow = int.Parse(raw); break;
-                        case "TbOnMax": if (isInt) settings.TbOnMax = int.Parse(raw); break;
-                        case "TbOnStart": if (isInt) settings.TbOnStart = int.Parse(raw); break;
-                        case "TbOnSearch": if (isInt) settings.TbOnSearch = int.Parse(raw); break;
-                        case "TbOnTaskView": if (isInt) settings.TbOnTaskView = int.Parse(raw); break;
-                        case "TbOnBattery": if (isInt) settings.TbOnBattery = int.Parse(raw); break;
-                        case "ShowCpu": if (isBool) settings.ShowCpu = raw == "true"; break;
-                        // 老配置只有开/关两档：开过的直接迁移成"智能穿透"，不追究历史值
-                        case "PenetrateEnabled": if (isBool) settings.PenetrateMode = raw == "true" ? 2 : 0; break;
-                        case "PenetrateMode": if (isInt) settings.PenetrateMode = PenetrateClamp(int.Parse(raw)); break;
-                        case "ShowGpu": if (isBool) settings.ShowGpu = raw == "true"; break;
-                        case "ShowRam": if (isBool) settings.ShowRam = raw == "true"; break;
-                        case "ShowVram": if (isBool) settings.ShowVram = raw == "true"; break;
-                        case "ShowNetwork": if (isBool) settings.ShowNetwork = raw == "true"; break;
-                        case "ShowDisk": if (isBool) settings.ShowDisk = raw == "true"; break;
-                        case "ShowThreads": if (isBool) settings.ShowThreads = raw == "true"; break;
-                        case "ShowFps": if (isBool) settings.ShowFps = raw == "true"; break;
-                        case "ShowLatency": if (isBool) settings.ShowLatency = raw == "true"; break;
-                        case "AutoCleanEnabled": if (isBool) settings.AutoCleanEnabled = raw == "true"; break;
-                        case "AutoCleanPercent": if (isInt) settings.AutoCleanPercent = int.Parse(raw); break;
-                        case "AutoCleanIntervalMin": if (isInt) settings.AutoCleanIntervalMin = int.Parse(raw); break;
-                        case "WindowX": if (isInt) settings.WindowX = int.Parse(raw); break;
-                        case "WindowY": if (isInt) settings.WindowY = int.Parse(raw); break;
-                        case "Opacity": if (!isBool && !isInt) settings.Opacity = double.Parse(raw, CultureInfo.InvariantCulture); break;
-                        case "BallX": if (isInt) settings.BallX = int.Parse(raw); break;
-                        case "BallY": if (isInt) settings.BallY = int.Parse(raw); break;
-                        case "BallEdge": if (isInt) settings.BallEdge = int.Parse(raw); break;
-                        case "MiniX": if (isInt) settings.MiniX = int.Parse(raw); break;
-                        case "MiniY": if (isInt) settings.MiniY = int.Parse(raw); break;
+                        def.Set(settings, match.Groups[2].Value);
+                    }
+                    catch
+                    {
+                        bad++;
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // 配置损坏时回落到默认值
+                Diag.Write("配置读取失败，全部走默认：" + ex.Message);
+                return Finish(settings);
             }
 
+            if (bad > 0) Diag.Write($"配置里有 {bad} 个字段没读懂，其余照常加载");
+
+            return Finish(settings);
+        }
+
+        /// <summary>老配置的两次一次性迁移，读完统一处理。</summary>
+        private static AppSettings Finish(AppSettings settings)
+        {
             // 0.1.10 起默认不置顶：老配置里没有 PinDefaulted 就清一次置顶，只清这一次
             if (!settings.PinDefaulted)
             {
@@ -183,6 +327,11 @@ namespace SysDeck.Core
 
         public void Save()
         {
+            // 自检硬防线：设了 LockToSandbox 之后，只要路径还落在真实配置上就一个字节都不写。
+            // 起因是自检偶尔把 ShowFpsLow:true 写进了用户真实配置（调用栈没抓到，属时序问题），
+            // 与其赌"清空 OverridePath 的时机"，不如在写盘这一步直接拒绝。
+            if (LockToSandbox && OverridePath == null) return;
+
             try
             {
                 var dir = Path.GetDirectoryName(FilePath)!;
@@ -190,44 +339,15 @@ namespace SysDeck.Core
 
                 var json = new StringBuilder();
                 json.Append("{\n");
-                json.Append("  \"SampleIntervalMs\": ").Append(3000).Append(",\n");
-                json.Append("  \"TopMost\": ").Append(TopMost ? "true" : "false").Append(",\n");
-                json.Append("  \"PinDefaulted\": ").Append(PinDefaulted ? "true" : "false").Append(",\n");
-                json.Append("  \"MiniPinned\": ").Append(MiniPinned ? "true" : "false").Append(",\n");
-                json.Append("  \"MiniPinnedSet\": ").Append(MiniPinnedSet ? "true" : "false").Append(",\n");
-                json.Append("  \"Theme\": ").Append(Theme).Append(",\n");
-                json.Append("  \"TaskbarGlassMode\": ").Append(TaskbarGlassMode).Append(",\n");
-                json.Append("  \"TaskbarEnabled\": ").Append(TaskbarEnabled ? "true" : "false").Append(",\n");
-                json.Append("  \"TaskbarLine\": ").Append(TaskbarLine ? "true" : "false").Append(",\n");
-                json.Append("  \"TbOnDesktop\": ").Append(TbOnDesktop).Append(",\n");
-                json.Append("  \"TbOnWindow\": ").Append(TbOnWindow).Append(",\n");
-                json.Append("  \"TbOnMax\": ").Append(TbOnMax).Append(",\n");
-                json.Append("  \"TbOnStart\": ").Append(TbOnStart).Append(",\n");
-                json.Append("  \"TbOnSearch\": ").Append(TbOnSearch).Append(",\n");
-                json.Append("  \"TbOnTaskView\": ").Append(TbOnTaskView).Append(",\n");
-                json.Append("  \"TbOnBattery\": ").Append(TbOnBattery).Append(",\n");
-                json.Append("  \"Opacity\": ").Append(Opacity.ToString("0.####", CultureInfo.InvariantCulture)).Append(",\n");
-                json.Append("  \"ShowCpu\": ").Append(ShowCpu ? "true" : "false").Append(",\n");
-                json.Append("  \"PenetrateMode\": ").Append(PenetrateClamp(PenetrateMode)).Append(",\n");
-                json.Append("  \"ShowGpu\": ").Append(ShowGpu ? "true" : "false").Append(",\n");
-                json.Append("  \"ShowRam\": ").Append(ShowRam ? "true" : "false").Append(",\n");
-            json.Append("  \"ShowVram\": ").Append(ShowVram ? "true" : "false").Append(",\n");
-                json.Append("  \"ShowNetwork\": ").Append(ShowNetwork ? "true" : "false").Append(",\n");
-                json.Append("  \"ShowDisk\": ").Append(ShowDisk ? "true" : "false").Append(",\n");
-                json.Append("  \"ShowThreads\": ").Append(ShowThreads ? "true" : "false").Append(",\n");
-                json.Append("  \"ShowFps\": ").Append(ShowFps ? "true" : "false").Append(",\n");
-                json.Append("  \"ShowLatency\": ").Append(ShowLatency ? "true" : "false").Append(",\n");
-                json.Append("  \"AutoCleanEnabled\": ").Append(AutoCleanEnabled ? "true" : "false").Append(",\n");
-                json.Append("  \"AutoCleanPercent\": ").Append(AutoCleanPercent).Append(",\n");
-                json.Append("  \"AutoCleanIntervalMin\": ").Append(AutoCleanIntervalMin).Append(",\n");
-                json.Append("  \"WindowX\": ").Append(WindowX).Append(",\n");
-                json.Append("  \"WindowY\": ").Append(WindowY).Append(",\n");
-                json.Append("  \"BallX\": ").Append(BallX).Append(",\n");
-                json.Append("  \"BallY\": ").Append(BallY).Append(",\n");
-                json.Append("  \"BallEdge\": ").Append(BallEdge).Append(",\n");
-                json.Append("  \"MiniX\": ").Append(MiniX).Append(",\n");
-                json.Append("  \"MiniY\": ").Append(MiniY).Append("\n");
-                json.Append("}\n");
+                json.Append("  \"SampleIntervalMs\": ").Append(SampleIntervalMs);
+
+                foreach (var def in Schema)
+                {
+                    if (!def.Save) continue;
+                    json.Append(",\n  \"").Append(def.Key).Append("\": ").Append(def.Get(this));
+                }
+
+                json.Append("\n}\n");
 
                 // 先写临时文件再原子替换：直接覆盖的话，写到一半被结束（关机 / 任务管理器结束进程）
                 // 就留下半截 JSON，下次启动解析失败会静默回到默认配置，用户的位置和开关全丢。
@@ -245,9 +365,9 @@ namespace SysDeck.Core
                     try { File.Delete(temp); } catch { }
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // 保存失败不影响主流程
+                Diag.Write("配置保存失败：" + ex.Message);
             }
         }
     }
