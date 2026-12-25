@@ -157,6 +157,12 @@ namespace SysDeck.UI
         private int _outsideSince;
         private long _lastApply;
 
+        /// <summary>滑条被拖出轨道时把手的额外位移（逻辑像素，可正可负），松手后弹回 0。</summary>
+        private float _sliderOver;
+        private float _sliderV;      // 回弹速度
+        private bool _sliderHeld;    // 正按着拖动：这时 _sliderOver 直接跟随手指，不跑弹簧
+        private float _sliderVal;    // 拖动中的即时值：把手按这个画，不等配置回写，才跟手
+
         // ---------- 点面板外面立刻收 ----------
         // 面板是 WS_EX_NOACTIVATE，压根不会被激活，所以收不到 Deactivate。
         // 一开始用的是 WH_MOUSE_LL 全局钩子：判定是对的，但每一次鼠标移动都要回一趟 UI 线程，
@@ -708,20 +714,23 @@ namespace SysDeck.UI
             EnsureContent(size, scale);
             if (_contentCache != null) g.DrawImageUnscaled(_contentCache, 0, 0);
 
-            var hasHover = _hoverShown != HitNone || _hoverFading != HitNone;
-
             g.ScaleTransform(scale, scale);
             var pal = Theme.P;
 
-            // 上一块淡出、这一块淡入，110ms 缓出，跟手又不生硬
-            if (hasHover)
+            // 每个格子各自有一个 0~1 的高亮量：鼠标划过去是一串连续过渡，
+            // 不是"上块淡出 + 这块淡入"两层一起从 0 重跑（那样快速划过会闪）。
+            for (var i = 0; i < _hoverLv.Length; i++)
             {
-                if (_hoverFading != HitNone) DrawHoverBlock(g, _hoverFading, Ease(1f - _hoverT));
-                if (_hoverShown != HitNone) DrawHoverBlock(g, _hoverShown, Ease(_hoverT));
+                var lv = _hoverLv[i];
+                if (lv <= 0.004f) continue;
+                DrawHoverBlock(g, i, lv, i == _press ? _pressLv : 0f);
             }
 
             // 穿透那句说明跟着鼠标停在哪一档走（一句话，每帧画也不心疼）
             DrawPenetrateHint(g, pal);
+
+            // 滑条的填充/把手/百分比：每帧现画，拖动和回弹完全不碰静态层
+            DrawSliderLive(g, pal);
 
             // 格子右边的下拉箭头：每帧现画，才能单独跟着鼠标亮
             DrawChipArrows(g, pal);
@@ -730,12 +739,6 @@ namespace SysDeck.UI
             DrawSubMenu(g, pal);
 
             g.ResetTransform();
-        }
-
-        private static float Ease(float t)
-        {
-            t = Num.Clamp(t, 0f, 1f);
-            return 1f - (1f - t) * (1f - t);
         }
 
         private Bitmap? _contentCache;
@@ -783,8 +786,11 @@ namespace SysDeck.UI
             _contentDirty = false;
         }
 
-        /// <summary>悬停高亮块：只是叠在静态层上的一块圆角亮底 + 强调色描边。</summary>
-        private void DrawHoverBlock(Graphics g, int hit, float t)
+        /// <summary>
+        /// 悬停高亮块：只是叠在静态层上的一块圆角亮底 + 强调色描边。
+        /// press 是这个格子被按住的程度（0~1，45ms 内到位）：按住时底色再深一档、描边更实。
+        /// </summary>
+        private void DrawHoverBlock(Graphics g, int hit, float t, float press)
         {
             if (hit == HitNone || t <= 0.01f) return;
 
@@ -814,9 +820,11 @@ namespace SysDeck.UI
 
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using var path = RoundedPath(rect, radius);
-            using (var fill = new SolidBrush(Color.FromArgb((int)Math.Round((pal.Light ? 92 : 42) * t), 255, 255, 255)))
+            var fillA = (pal.Light ? 92 : 42) * t * (1f + 0.55f * press);
+            var edgeA = 210f * t * (1f + 0.22f * press);
+            using (var fill = new SolidBrush(Color.FromArgb((int)Math.Round(Math.Min(255f, fillA)), 255, 255, 255)))
                 g.FillPath(fill, path);
-            using var border = new Pen(Color.FromArgb((int)Math.Round(210 * t), pal.Accent), 1.3f);
+            using var border = new Pen(Color.FromArgb((int)Math.Round(Math.Min(255f, edgeA)), pal.Accent), 1.3f);
             g.DrawPath(border, path);
         }
 
@@ -1262,6 +1270,10 @@ namespace SysDeck.UI
         }
 
         /// <summary>横向滑条：低透明度在左。右侧跟一个百分比，拖的时候不用猜。</summary>
+        /// <summary>
+        /// 滑条里"不动"的那层：只有一条灰色轨道底。填充段、把手、百分比都在 DrawSliderLive 里每帧现画，
+        /// 这样拖动和回弹只需重推一帧叠加层，不必把整页文字重建一遍（以前就是每 12ms 重画整页，才不跟手）。
+        /// </summary>
         private void DrawSlider(Graphics g, Cell cell, Palette pal)
         {
             var track = TrackOf(cell.Rect);
@@ -1269,14 +1281,32 @@ namespace SysDeck.UI
             using (var back = new SolidBrush(pal.Track))
             using (var path = RoundedPath(track, track.Height / 2f))
                 g.FillPath(back, path);
+        }
 
-            var ratio = Num.Clamp((float)_main.Settings.Opacity, 0f, 1f);
-            var knobX = track.X + track.Width * ratio;
+        /// <summary>滑条每帧现画的部分：填充、把手、右侧百分比。</summary>
+        private void DrawSliderLive(Graphics g, Palette pal)
+        {
+            Cell? cell = null;
+            foreach (var c in _layout.Cells)
+                if (c.Kind == CellKind.Slider) { cell = c; break; }
+            if (cell == null) return;
 
-            if (knobX - track.X > 0.6f)
+            var track = TrackOf(cell.Rect);
+            if (track.Width <= 1f) return;
+
+            var ratio = (_draggingSlider || Math.Abs(_sliderOver) > 0.01f)
+                ? Num.Clamp(_sliderVal, 0f, 1f)
+                : Num.Clamp((float)_main.Settings.Opacity, 0f, 1f);
+
+            // 把手位置 = 轨道上的位置 + 越界那点橡皮筋位移（逻辑像素）
+            var knobX = track.X + track.Width * ratio + _sliderOver;
+
+            // 已填充的那一段永远不画出轨道外
+            var filled = Math.Min(knobX, track.Right) - track.X;
+            if (filled > 0.6f)
             {
                 using var accent = new SolidBrush(pal.Accent);
-                using var path = RoundedPath(new RectangleF(track.X, track.Y, knobX - track.X, track.Height), track.Height / 2f);
+                using var path = RoundedPath(new RectangleF(track.X, track.Y, filled, track.Height), track.Height / 2f);
                 g.FillPath(accent, path);
             }
 
@@ -1437,19 +1467,16 @@ namespace SysDeck.UI
         }
 
         /// <summary>
-        /// 悬停从来没这么"顺"过：高亮块单独一层、带 110ms 淡入淡出，鼠标扫过去是一串过渡而不是一格一格闪。
-        /// 静态内容不动，所以每一帧只有一次整窗重推 + 一块圆角，跑得动 60 帧。
+        /// 悬停只记"目标是哪一格"，亮度靠 AnimTick 每帧朝目标逼近（不归零重跑）。
+        /// 早期做法是"上块淡出 + 这块淡入"共用一个从 0 数到 1 的进度，
+        /// 鼠标在几个格子间快速划过时会连打几次 0→1，观感就是"慢半拍"。
         /// </summary>
         private void SetHover(int hit)
         {
             if (hit == _hover) return;
 
             _hover = hit;
-            _hoverFading = _hoverShown != hit ? _hoverShown : HitNone;
-            _hoverShown = hit;
-            _hoverT = 0f;
             _hoverAnimAt = Environment.TickCount;
-
             if (!_hoverAnim.Enabled) _hoverAnim.Start();
 
             // 只重推这一帧，不把静态层置脏：以前这里调 Redraw() → 每次鼠标掠过都重建二十来段文字，
@@ -1468,29 +1495,79 @@ namespace SysDeck.UI
             _frame.Start();
         }
 
-        private int _hoverShown = HitNone;
-        private int _hoverFading = HitNone;
-        private float _hoverT;
+        /// <summary>格子索引的上限（Hit 最大到 130+，留一倍余量）。</summary>
+        private const int HoverLvMax = 256;
+
+        private readonly float[] _hoverLv = new float[HoverLvMax];   // 每格自己的高亮量 0~1
+        private float _pressLv;                                       // 按住的程度 0~1
         private int _hoverAnimAt;
         private readonly Timer _hoverAnim;
 
+        /// <summary>
+        /// 一帧 16ms 的连续量推进：所有格子的高亮、按住反馈、滑条越界回弹。
+        /// 全部用指数逼近 —— 天然可打断（从当前值接着走）、没有状态机、掉帧也不会跳。
+        /// τ 的取法：hover 14ms（约 70ms 到 95%，接近 cubic-bezier(.16,1,.3,1) 的观感），
+        /// 按下 9ms（约 45ms 到位，按下去立刻有反应）。
+        /// </summary>
         private void HoverAnimTick()
         {
             if (!Alive) { _hoverAnim.Stop(); return; }
 
             var now = Environment.TickCount;
             var dt = unchecked(now - _hoverAnimAt);
-            if (dt < 0) dt = 16;
+            if (dt <= 0) dt = 16;
+            if (dt > 100) dt = 100;                     // 卡了一下不追帧，直接当一帧处理
             _hoverAnimAt = now;
 
-            _hoverT += dt / 110f;
-            if (_hoverT >= 1f)
+            var kHover = 1f - (float)Math.Exp(-dt / 14.0);
+            var kPress = 1f - (float)Math.Exp(-dt / 9.0);
+            var busy = false;
+
+            for (var i = 0; i < _hoverLv.Length; i++)
             {
-                _hoverT = 1f;
-                _hoverFading = HitNone;
-                _hoverAnim.Stop();
+                var want = i == _hover ? 1f : 0f;
+                var v = _hoverLv[i];
+                if (Math.Abs(want - v) < 0.004f)
+                {
+                    if (v != want) _hoverLv[i] = want;
+                    continue;
+                }
+
+                _hoverLv[i] = v + (want - v) * kHover;
+                busy = true;
             }
 
+            var pressWant = _press != HitNone ? 1f : 0f;
+            if (Math.Abs(pressWant - _pressLv) < 0.004f)
+            {
+                if (_pressLv != pressWant) _pressLv = pressWant;
+            }
+            else
+            {
+                _pressLv += (pressWant - _pressLv) * kPress;
+                busy = true;
+            }
+
+            // 滑条越界回弹：松手后把 _sliderOver 用欠阻尼弹簧拉回 0（冲过头一点再停，比线性归零有"弹"感）
+            if (!_sliderHeld && (_sliderOver != 0f || _sliderV != 0f))
+            {
+                // 显式积分对步长敏感：卡顿时 dt 可能到 100ms，omega*dt 会到 2.5 直接发散。
+                // 这里把步长卡在 33ms（omega*dt≈0.83，稳），慢一帧也不会把把手甩飞。
+                var t = Math.Min(dt, 33) / 1000f;
+                const double omega = 25.0;
+                var acc = -omega * omega * _sliderOver - 2 * 0.62 * omega * _sliderV;
+                _sliderV += (float)(acc * t);
+                _sliderOver += (float)(_sliderV * t);
+                if (Math.Abs(_sliderOver) < 0.05f && Math.Abs(_sliderV) < 2f)
+                {
+                    _sliderOver = 0f;
+                    _sliderV = 0f;
+                }
+
+                busy = true;
+            }
+
+            if (!busy) _hoverAnim.Stop();
             RequestFrame();
         }
 
@@ -1508,9 +1585,17 @@ namespace SysDeck.UI
             if (_press == HitSlider)
             {
                 _draggingSlider = true;
+                _sliderHeld = true;
+                _sliderV = 0f;
+                _sliderVal = (float)_main.Settings.Opacity;
                 _lastApply = 0;
                 UpdateSlider(e.Location);
             }
+
+            // 按下去立刻有反馈：走 16ms 那套连续量，45ms 到位
+            _hoverAnimAt = Environment.TickCount;
+            if (!_hoverAnim.Enabled) _hoverAnim.Start();
+            RequestFrame();
 
             base.OnMouseDown(e);
         }
@@ -1522,8 +1607,16 @@ namespace SysDeck.UI
                 if (_draggingSlider)
                 {
                     _draggingSlider = false;
-                    _main.SetOpacity(_main.Settings.Opacity, true);   // 松手落定并写盘
-                    Redraw();
+                    _sliderHeld = false;                       // 交给弹簧，从当前越界处弹回去
+
+                    // 回弹要先起跑：以前是先写盘 + 整页重画，鼠标松了把手要愣一会儿才动。
+                    // 现在先让弹簧跑起来、推一帧，落定写盘排在后面。
+                    _hoverAnimAt = Environment.TickCount;
+                    if (!_hoverAnim.Enabled) _hoverAnim.Start();
+                    RequestFrame();
+
+                    // 静态层里已经没有滑条的活动部分，落定不需要 Redraw
+                    _main.SetOpacity(_sliderVal, true);
                 }
                 else
                 {
@@ -1535,6 +1628,12 @@ namespace SysDeck.UI
             }
 
             _press = HitNone;
+
+            // 松手的回落也要动画走完，别一下抽掉
+            _hoverAnimAt = Environment.TickCount;
+            if (!_hoverAnim.Enabled) _hoverAnim.Start();
+            RequestFrame();
+
             base.OnMouseUp(e);
         }
 
@@ -1674,6 +1773,21 @@ namespace SysDeck.UI
             ClosePanel();
         }
 
+        /// <summary>
+        /// 越界橡皮筋：拉出轨道多少，把手只跟其中一小段，且越拉越沉、拉不到天边。
+        /// 公式是 excess*0.35/(1+|excess|/limit)，limit 取轨道宽度的 4%（最少 12px），
+        /// 这样 400px 宽的滑条最多能被拉出去十来像素，手感明确又不会失控。
+        /// </summary>
+        private static float RubberBand(float over, float trackWidth)
+        {
+            if (over == 0f || trackWidth <= 1f) return 0f;
+
+            var px = over * trackWidth;
+            var limit = Math.Max(12f, trackWidth * 0.04f);
+            var excess = px * 0.35f;
+            return excess / (1f + Math.Abs(excess) / limit);
+        }
+
         private void UpdateSlider(Point location)
         {
             var track = RectangleF.Empty;
@@ -1685,17 +1799,27 @@ namespace SysDeck.UI
             var x = location.X / s;
 
             // 横向滑条：往右拖变不透明
-            var ratio = Num.Clamp((x - track.X) / track.Width, 0f, 1f);
+            var raw = (x - track.X) / track.Width;
+            var ratio = Num.Clamp(raw, 0f, 1f);
 
-            _main.ApplyOpacityValue(ratio);
+            // 拖出轨道的那一段用橡皮筋顶住：把手会跟着往外挪一点，越拉越沉，
+            // 但数值仍然夹在 0~1，松手后由弹簧把它送回轨道尽头。
+            _sliderOver = RubberBand(raw - ratio, track.Width);
+
+            // 把手按这个本地值画：先把位置画对，配置和小长条稍后才跟上，中间不产生延迟感
+            _sliderVal = ratio;
+
+            // 拖动时只重推一帧叠加层（内部 11ms 合并）。以前这里 Redraw() 会把整页
+            // 渐变 + 二十来段文字重建一遍，每 12ms 一次，鼠标事件全排在后面 —— 那就是"不跟手"。
+            RequestFrame();
+
+            // 配置回写和小长条重画都比较贵（小长条是整条重绘），压到 ~40ms 一次。
+            // 25fps 足够看清透明度在变，而鼠标这一侧每帧都在跟。
             var now = Num.TickMs;
-
-            // 滑块跟手：最多每 12ms 重画一次；主窗用 30ms 补一帧即可
-            if (now - _lastApply >= 12)
+            if (now - _lastApply >= 40)
             {
                 _lastApply = now;
-                Redraw();
-                _main.RefreshOpacityFrame();
+                _main.ApplyOpacityValue(ratio);
             }
         }
 

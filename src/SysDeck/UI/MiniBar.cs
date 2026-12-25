@@ -1048,7 +1048,9 @@ namespace SysDeck.UI
             }
 
             var x = Num.Clamp((Environment.TickCount - _animStart) / (float)AnimMs, 0f, 1f);
-            var e = 1f - (float)Math.Pow(1d - x, 3d);          // ease-out cubic：起步快、收尾软
+            // 五次缓出：15% 的时间走完一半路程，收尾拖得长，观感对标 cubic-bezier(.16,1,.3,1)。
+            // 三次（原来那个）起步已经算快，五次在同样的 190ms 里更利落，收尾也不硬停。
+            var e = 1f - (float)Math.Pow(1d - x, 5d);
 
             _collapseT = _tFrom + (_tTo - _tFrom) * e;
             _animPhysW = (int)Math.Round(_fromW + (_toW - _fromW) * e);
