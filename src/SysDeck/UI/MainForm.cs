@@ -225,7 +225,7 @@ namespace SysDeck.UI{
                         }
                         ));
                          
-                    } catch (InvalidOperationException) {
+                    } catch (Exception ex) when (ex is InvalidOperationException || ex is ObjectDisposedException) {
                          monitor?.Dispose();
                          // 窗口已经关了，别把传感器漏着                    
                         
@@ -826,7 +826,7 @@ namespace SysDeck.UI{
              
         }
          // ---------- 阈值自动清理 ----------
-         private DateTime _lastAutoCleanAt = DateTime.MinValue;
+         private long _lastAutoCleanAtMs = -1;   // 单调时钟（TickCount64 口径），系统时钟回拨不影响间隔判定
          private bool _autoCleaning;
          /// <summary>内存窗口里显示的上一轮自动清理结果（没人清过就是空）。</summary>
          internal static string AutoCleanStatus = string.Empty;
@@ -841,11 +841,11 @@ namespace SysDeck.UI{
              if (RamPercent < _settings.AutoCleanPercent) return;
 
              var gap = Math.Max(1, _settings.AutoCleanIntervalMin);
-             if (_lastAutoCleanAt != DateTime.MinValue &&
-                 (DateTime.Now - _lastAutoCleanAt).TotalMinutes < gap) return;
+             var nowMs = System.Diagnostics.Stopwatch.GetTimestamp() * 1000 / System.Diagnostics.Stopwatch.Frequency;
+             if (_lastAutoCleanAtMs >= 0 && nowMs - _lastAutoCleanAtMs < gap * 60000L) return;
 
              _autoCleaning = true;
-             _lastAutoCleanAt = DateTime.Now;
+             _lastAutoCleanAtMs = nowMs;
 
              System.Threading.Tasks.Task.Run(() => {
                  try {
@@ -1860,7 +1860,7 @@ namespace SysDeck.UI{
                          _updateBusy = false; if (!Alive) return; OnUpdateChecked(ok, info, error, manual); 
                     }
                     )); 
-                } catch (InvalidOperationException) {
+                } catch (Exception ex) when (ex is InvalidOperationException || ex is ObjectDisposedException) {
                      // 窗口已经关了                
                     
                 }
@@ -1938,7 +1938,7 @@ namespace SysDeck.UI{
                          ExitForUpdate(); 
                     }
                     )); 
-                } catch (InvalidOperationException) {
+                } catch (Exception ex) when (ex is InvalidOperationException || ex is ObjectDisposedException) {
                      
                 }
                  

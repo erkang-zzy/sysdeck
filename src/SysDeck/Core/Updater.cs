@@ -165,8 +165,7 @@ namespace SysDeck.Core
 
             try
             {
-                var req = BuildRequest(info.Url);
-                using var resp = (HttpWebResponse)req.GetResponse();
+                using var resp = GetResponseFollowingWhitelistRedirect(info.Url);
                 if (resp.StatusCode != HttpStatusCode.OK)
                 {
                     error = "下载返回 HTTP " + (int)resp.StatusCode;
@@ -577,10 +576,34 @@ namespace SysDeck.Core
             req.Method = "GET";
             req.Timeout = TimeoutMs;
             req.ReadWriteTimeout = TimeoutMs;
-            req.AllowAutoRedirect = false;          // 不接受任何跳转，跳了就算失败
+            req.AllowAutoRedirect = false;          // 不自动跳转：只允许下面手动跟一次白名单主机
             req.UserAgent = "SysDeck/" + VersionText;
             req.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
             return req;
+        }
+
+        /// <summary>
+        /// 发请求并手动跟最多一次跳转，只允许跳到 GitHub Release 资产主机（https）。
+        /// 自建源不跳转时行为与原来一致；换 GitHub 源时资产 302 不再直接失败。
+        /// 跳转目标仍要过后面的大小/SHA-256/签名校验，白名单只是防跳去任意站点。
+        /// </summary>
+        private static HttpWebResponse GetResponseFollowingWhitelistRedirect(string url)
+        {
+            var resp = (HttpWebResponse)BuildRequest(url).GetResponse();
+            var code = (int)resp.StatusCode;
+            if (code != 301 && code != 302 && code != 307 && code != 308) return resp;
+
+            var location = resp.Headers["Location"];
+            resp.Close();
+            if (string.IsNullOrEmpty(location)
+                || !Uri.TryCreate(location, UriKind.Absolute, out var target)
+                || target.Scheme != Uri.UriSchemeHttps
+                || !(target.Host.Equals("objects.githubusercontent.com", StringComparison.OrdinalIgnoreCase)
+                     || target.Host.Equals("release-assets.githubusercontent.com", StringComparison.OrdinalIgnoreCase)
+                     || target.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("更新源跳转到不允许的地址：" + (location ?? "(空)"));
+
+            return (HttpWebResponse)BuildRequest(target.ToString()).GetResponse();
         }
 
         private static string? HttpGetText(string url, out string error)
@@ -588,8 +611,7 @@ namespace SysDeck.Core
             error = string.Empty;
             try
             {
-                var req = BuildRequest(url);
-                using var resp = (HttpWebResponse)req.GetResponse();
+                using var resp = GetResponseFollowingWhitelistRedirect(url);
                 if (resp.StatusCode != HttpStatusCode.OK)
                 {
                     error = "HTTP " + (int)resp.StatusCode;

@@ -539,6 +539,7 @@ namespace SysDeck.Core
         private readonly Dictionary<string, int> _hist = new();
         private int _events;
         private double _sessionStartMs;
+        private double _tsOffsetMs;   // 本会话事件时间戳加这个偏移，才和首个会话同一纪元
         private volatile bool _stopping;
         private volatile bool _ready;
 
@@ -569,7 +570,7 @@ namespace SysDeck.Core
         /// <summary>自检/诊断用：连自己进程的帧也算进来（正常运行要排除，自己窗体重绘不是游戏帧）。</summary>
         public bool CountSelf { get; set; }
 
-        private bool _wantLow = true;   // 和 _window.WantLow 保持一致：默认开着，主程序按设置改写
+        private volatile bool _wantLow = true;   // UI 线程写、ETW 回调线程读   // 和 _window.WantLow 保持一致：默认开着，主程序按设置改写
 
         /// <summary>
         /// 要不要算 1% Low。用户没在 FPS 下拉里勾这一项时置 false：
@@ -670,10 +671,12 @@ namespace SysDeck.Core
             // 连续建不起来（会话名被占、权限不够、提供程序缺失……）就逐级退避，
             // 别每 5 秒重开一次会话——每次都会带起新线程和句柄。
             var failures = 0;
+            var rebuilds = 0;
 
             while (!_stopping)
             {
                 var got = 0;
+                string? endReason = null;
                 try
                 {
                     StallWatch.Phase("启动·帧率会话");
@@ -688,11 +691,14 @@ namespace SysDeck.Core
                     var parser = new DynamicTraceEventParser(session.Source);
                     parser.All += OnEvent;
 
-                    _window.Clear();
+                    // 不清窗口、不重置时间原点：会话重建期间保留上一秒读数，
+                    // 新会话出帧后自然接上；过期进程由 FreshMs 判定淘汰。
+                    // 以前每次重建都清窗口，DXGI 提供程序被抢占时 FPS 每 5 秒归零闪烁
+                    if (_sessionStartMs == 0) _sessionStartMs = _clock.Elapsed.TotalMilliseconds;
+                    // 事件时间戳相对本会话起点；加上偏移后与 NowMs() 同纪元，
+                    // 重建前后的帧才能进同一个窗口
+                    _tsOffsetMs = _clock.Elapsed.TotalMilliseconds - _sessionStartMs;
                     var gen = ++_gen;
-                    _sessionStartMs = _clock.Elapsed.TotalMilliseconds;
-                    _lastEventMs = double.MinValue;
-                    _lastFrameMs = double.MinValue;
                     _ready = true;
                     StallWatch.Phase("运行中");
                     Diag = "ETW 运行中";
@@ -712,20 +718,29 @@ namespace SysDeck.Core
                 }
                 catch (Exception ex)
                 {
+                    endReason = ex.Message;
                     Diag = "ETW 失败：" + ex.Message;
                 }
                 finally
                 {
                     _ready = false;
                     _session = null;
-                    _window.Clear();
+                    // 正常收到过帧就不清窗口（保留读数等重建接上）；一帧没收到才清，
+                    // 免得把上个会话的陈旧读数一直挂着
+                    if (Volatile.Read(ref _events) == 0) _window.Clear();
                 }
 
                 if (_stopping) break;
 
+                rebuilds++;
+                Diag = $"ETW 会话结束（第 {rebuilds} 次重建，收到 {got} 条事件"
+                       + (endReason != null ? "，原因：" + endReason : "，正常返回") + "）";
+
                 if (got > 0) failures = 0;
                 else failures++;
-                Thread.Sleep(failures == 0 ? 5000 : RetryDelay(failures));
+                // 收到过帧的正常结束 1 秒就重建：赶在旧窗口 3 秒过期前接上，读数无缝；
+                // 一帧没收到的失败路径才走逐级退避
+                Thread.Sleep(failures == 0 ? 1000 : RetryDelay(failures));
             }
         }
 
@@ -741,7 +756,8 @@ namespace SysDeck.Core
         private void OnEvent(TraceEvent data)
         {
             Interlocked.Increment(ref _events);
-            _lastEventMs = data.TimeStampRelativeMSec;
+            var tsMs = data.TimeStampRelativeMSec + _tsOffsetMs;   // 统一到首个会话纪元
+            _lastEventMs = tsMs;
 
             var task = data.TaskName ?? string.Empty;
             var op = data.OpcodeName ?? string.Empty;
@@ -757,7 +773,7 @@ namespace SysDeck.Core
             if (pid <= 0) return;
             if (!CountSelf && pid == SelfPid) return;   // 自己窗体的重绘不算游戏帧
 
-            _lastFrameMs = data.TimeStampRelativeMSec;  // 延迟只看"帧"事件，不被资源类事件带偏
+            _lastFrameMs = tsMs;  // 延迟只看"帧"事件，不被资源类事件带偏
 
             if (Raw != null)
             {
@@ -785,7 +801,7 @@ namespace SysDeck.Core
             }
 
             // swapChain 参数现在只给 dump 用，正常路径不必读 payload（省掉每帧一次字段查找）
-            _window.Add(pid, 0, data.TimeStampRelativeMSec, out _);
+            _window.Add(pid, 0, tsMs, out _);
         }
 
         /// <summary>

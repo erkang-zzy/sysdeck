@@ -202,7 +202,7 @@ namespace SysDeck.UI
             _refresh = new Timer { Interval = 900 };
             _refresh.Tick += (_, _) => Core.Probe.Run("PanelRefresh", () => { if (Alive) Redraw(); });
 
-            // 悬停高亮的过渡：16ms 一帧、110ms 走完，鼠标扫过去是连续的一条，不是一格一格跳
+            // 悬停高亮的过渡：16ms 一帧、τ=14ms 约 42ms 到 95%，鼠标扫过去是连续的一条，不是一格一格跳
             _hoverAnim = new Timer { Interval = 16 };
             _hoverAnim.Tick += (_, _) => Core.Probe.Run("PanelHover", HoverAnimTick);
 
@@ -231,6 +231,10 @@ namespace SysDeck.UI
                 var pressedNow = down && !_lastLeftDown;
                 _lastLeftDown = down;
                 if (pressedNow && !_draggingSlider && CloseIfPressedOutside()) return;
+
+                // 拖滑条时左键已经松开却没收到 OnMouseUp（捕获被 Alt+Tab/锁屏抢走）：
+                // 在这里兜底结束拖动，否则 _draggingSlider 永远 true，按钮全点不动、面板不收起
+                if (_draggingSlider && !down) EndSliderDrag();
 
                 if (_draggingSlider) return;
 
@@ -342,7 +346,12 @@ namespace SysDeck.UI
             // 重排后锚点那一格可能已经不在原位置，菜单跟着作废，别留一个指向旧坐标的下拉
             if (_subMenuAnchor != HitNone) CloseSubMenu();
             _layout = BuildLayout(_chips.Count);
+            _sliderCell = null;
+            foreach (var c in _layout.Cells)
+                if (c.Kind == CellKind.Slider) { _sliderCell = c; break; }
         }
+
+        private Cell? _sliderCell;   // 滑条格缓存：DrawSliderLive 每帧画，别每帧遍历找
 
         /// <summary>测试用：穿透三档里第 index 格的位置（逻辑像素）。</summary>
         internal static RectangleF PtSegRect(int index) => SegRectOf(GroupPenetrate, index);
@@ -744,6 +753,7 @@ namespace SysDeck.UI
         private Bitmap? _contentCache;
         private Graphics? _contentG;
         private bool _contentDirty = true;
+        private float _contentScale;   // 静态层是按哪个缩放画的：尺寸没变但 DPI/Zoom 变了也要重建
 
         /// <summary>数据/开关/主题变了要重画静态层；纯粹挪鼠标不碰它。</summary>
         private void InvalidateContent() => _contentDirty = true;
@@ -757,8 +767,10 @@ namespace SysDeck.UI
 
         private void EnsureContent(Size size, float scale)
         {
-            if (_contentCache == null || _contentCache.Width != size.Width || _contentCache.Height != size.Height)
+            if (_contentCache == null || _contentCache.Width != size.Width || _contentCache.Height != size.Height
+                || Math.Abs(_contentScale - scale) > 0.001f)
             {
+                _contentScale = scale;
                 _contentG?.Dispose();
                 _contentCache?.Dispose();
                 _contentCache = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
@@ -1286,9 +1298,7 @@ namespace SysDeck.UI
         /// <summary>滑条每帧现画的部分：填充、把手、右侧百分比。</summary>
         private void DrawSliderLive(Graphics g, Palette pal)
         {
-            Cell? cell = null;
-            foreach (var c in _layout.Cells)
-                if (c.Kind == CellKind.Slider) { cell = c; break; }
+            var cell = _sliderCell;
             if (cell == null) return;
 
             var track = TrackOf(cell.Rect);
@@ -1447,7 +1457,12 @@ namespace SysDeck.UI
                     if (arrow.Contains(point)) return HitSubMenuBase + cell.Index;
                 }
 
-                if (cell.Rect.Contains(point)) return cell.Hit;
+                // 滑条热区横向扩宽：左侧越界回弹时把手探出格子左边缘，
+                // 不扩宽的话点把手命中不了，要等弹簧回正才能再拖（右侧有百分比区兜着没这问题）
+                var rect = cell.Kind == CellKind.Slider
+                    ? RectangleF.Inflate(cell.Rect, 14f, 4f)
+                    : cell.Rect;
+                if (rect.Contains(point)) return cell.Hit;
             }
 
             return HitNone;
@@ -1476,8 +1491,7 @@ namespace SysDeck.UI
             if (hit == _hover) return;
 
             _hover = hit;
-            _hoverAnimAt = Environment.TickCount;
-            if (!_hoverAnim.Enabled) _hoverAnim.Start();
+            StartHoverAnim();
 
             // 只重推这一帧，不把静态层置脏：以前这里调 Redraw() → 每次鼠标掠过都重建二十来段文字，
             // 半秒的"粘手"就是它。现在静态层原封不动，只叠高亮块，而且推图合并到下一帧。
@@ -1490,6 +1504,8 @@ namespace SysDeck.UI
         /// <summary>要一帧新画面。多次请求合并成一次推图。</summary>
         private void RequestFrame()
         {
+            // 悬停动画活跃时 16ms tick 已在直接出帧，鼠标消息不必再叠一层合帧
+            if (_hoverAnim.Enabled) return;
             if (_frameQueued || IsDisposed || _closing) return;
             _frameQueued = true;
             _frame.Start();
@@ -1497,6 +1513,18 @@ namespace SysDeck.UI
 
         /// <summary>格子索引的上限（Hit 最大到 130+，留一倍余量）。</summary>
         private const int HoverLvMax = 256;
+
+        /// <summary>
+        /// 启动悬停动画。_hoverAnimAt 是"上次 tick 的时间"，只能在这里（定时器从停到启）
+        /// 和 HoverAnimTick 里写：入口处每次都重置它，鼠标高频划过时 dt 被压到几毫秒，
+        /// 高亮推进慢几倍，观感就是划过去了高亮慢慢爬。
+        /// </summary>
+        private void StartHoverAnim()
+        {
+            if (_hoverAnim.Enabled) return;
+            _hoverAnimAt = Environment.TickCount;
+            _hoverAnim.Start();
+        }
 
         private readonly float[] _hoverLv = new float[HoverLvMax];   // 每格自己的高亮量 0~1
         private float _pressLv;                                       // 按住的程度 0~1
@@ -1568,7 +1596,9 @@ namespace SysDeck.UI
             }
 
             if (!busy) _hoverAnim.Stop();
-            RequestFrame();
+            // 动画 tick 本身就是 16ms 节拍，直接推这一帧，不再叠一层 11ms 合帧定时器；
+            // 鼠标消息那条路仍走 RequestFrame 合帧，防 1000Hz 喂满 UI 线程
+            if (Alive) Render();
         }
 
         protected override void OnMouseLeave(EventArgs e)
@@ -1593,11 +1623,54 @@ namespace SysDeck.UI
             }
 
             // 按下去立刻有反馈：走 16ms 那套连续量，45ms 到位
-            _hoverAnimAt = Environment.TickCount;
-            if (!_hoverAnim.Enabled) _hoverAnim.Start();
+            StartHoverAnim();
             RequestFrame();
 
             base.OnMouseDown(e);
+        }
+
+        /// <summary>
+        /// 结束滑条拖动并落定透明度。正常松手、捕获丢失、窗体失活、_watch 兜底都走这里，
+        /// 保证 _draggingSlider/_sliderHeld 不会卡在 true 把面板锁死。
+        /// </summary>
+        private void EndSliderDrag()
+        {
+            if (!_draggingSlider) return;
+            _draggingSlider = false;
+            _sliderHeld = false;                       // 交给弹簧，从当前越界处弹回去
+            _press = HitNone;
+
+            // 回弹要先起跑：先让弹簧跑起来、推一帧，落定写盘排在后面
+            StartHoverAnim();
+            RequestFrame();
+
+            // 静态层里已经没有滑条的活动部分，落定不需要 Redraw
+            _main.SetOpacity(_sliderVal, true);
+        }
+
+        // 拖动中 Alt+Tab / Win 键 / 系统弹窗 / 锁屏会抢走鼠标捕获，OnMouseUp 永远不来
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            ClearPressOnCaptureLoss();
+            EndSliderDrag();
+            base.OnMouseCaptureChanged(e);
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            ClearPressOnCaptureLoss();
+            EndSliderDrag();
+            base.OnDeactivate(e);
+        }
+
+        /// <summary>非拖动场景捕获丢失（按住按钮时 Alt+Tab 等）：清掉按下态，
+        /// 否则那一格长期显示"按下"高亮直到下次点击。拖动中不清，EndSliderDrag 会处理。</summary>
+        private void ClearPressOnCaptureLoss()
+        {
+            if (_press == HitNone || _draggingSlider) return;
+            _press = HitNone;
+            StartHoverAnim();
+            RequestFrame();
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -1606,17 +1679,7 @@ namespace SysDeck.UI
             {
                 if (_draggingSlider)
                 {
-                    _draggingSlider = false;
-                    _sliderHeld = false;                       // 交给弹簧，从当前越界处弹回去
-
-                    // 回弹要先起跑：以前是先写盘 + 整页重画，鼠标松了把手要愣一会儿才动。
-                    // 现在先让弹簧跑起来、推一帧，落定写盘排在后面。
-                    _hoverAnimAt = Environment.TickCount;
-                    if (!_hoverAnim.Enabled) _hoverAnim.Start();
-                    RequestFrame();
-
-                    // 静态层里已经没有滑条的活动部分，落定不需要 Redraw
-                    _main.SetOpacity(_sliderVal, true);
+                    EndSliderDrag();
                 }
                 else
                 {
@@ -1630,8 +1693,7 @@ namespace SysDeck.UI
             _press = HitNone;
 
             // 松手的回落也要动画走完，别一下抽掉
-            _hoverAnimAt = Environment.TickCount;
-            if (!_hoverAnim.Enabled) _hoverAnim.Start();
+            StartHoverAnim();
             RequestFrame();
 
             base.OnMouseUp(e);

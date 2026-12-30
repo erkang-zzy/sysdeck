@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -42,6 +43,8 @@ namespace SysDeck.Core
         private int _busy;
         private IntPtr _candidate;
         private int _candidateSince;
+
+        private void ResetCandidate() => _candidate = IntPtr.Zero;
 
         /// <summary>自己的进程名：进程活一辈子不会变。以前每秒 GetCurrentProcess() 开一个句柄等 GC 收，纯浪费。</summary>
         private static readonly string SelfName = Process.GetCurrentProcess().ProcessName;
@@ -126,50 +129,52 @@ namespace SysDeck.Core
             }
 
             // 2. 窗口判据：无标题栏 + 几乎盖满整块屏 + 不是桌面/任务栏/自己
-            if (fore == IntPtr.Zero) return;
+            if (fore == IntPtr.Zero) { ResetCandidate(); return; }
 
             if (!string.IsNullOrEmpty(process) && string.Equals(process, SelfName, StringComparison.OrdinalIgnoreCase))
-                return;
+                { ResetCandidate(); return; }
 
             // 桌面壳、桌面助手、壁纸层一律排除：光凭"无边框 + 铺满屏"它们全都符合
-            if (IsShellLike(process)) return;
+            if (IsShellLike(process)) { ResetCandidate(); return; }
 
             var cls = new StringBuilder(64);
             GetClassName(fore, cls, cls.Capacity);
             var className = cls.ToString();
-            if (IsShellLikeClass(className)) return;
+            if (IsShellLikeClass(className)) { ResetCandidate(); return; }
 
-            if (!IsWindowVisible(fore)) return;
+            if (!IsWindowVisible(fore)) { ResetCandidate(); return; }
 
             // 前台必须就是根窗口（桌面助手常常是挂在 WorkerW 下面的子窗口）
-            if (GetAncestor(fore, GaRoot) != fore) return;
+            if (GetAncestor(fore, GaRoot) != fore) { ResetCandidate(); return; }
 
             var style = (long)GetWindowLongPtr(fore, GwlStyle);
-            if ((style & WsCaption) != 0) return;
+            if ((style & WsCaption) != 0) { ResetCandidate(); return; }
 
             // 分层 / 点击穿透 / 工具窗 / 不抢激活：出现任意一个就不是游戏主画面。
             // 360 桌面助手、各类壁纸和悬浮层全靠这套属性铺满整块屏，只看"无标题栏 + 铺满"必然误判。
             var exStyle = (long)GetWindowLongPtr(fore, GwlExStyle);
-            if ((exStyle & (WsExLayered | WsExTransparent | WsExToolWindow | WsExNoActivate)) != 0) return;
+            if ((exStyle & (WsExLayered | WsExTransparent | WsExToolWindow | WsExNoActivate)) != 0) { ResetCandidate(); return; }
 
-            if (!GetWindowRect(fore, out var win)) return;
+            if (!GetWindowRect(fore, out var win)) { ResetCandidate(); return; }
             var w = win.Right - win.Left;
             var h = win.Bottom - win.Top;
-            if (w < 320 || h < 240) return;
+            if (w < 320 || h < 240) { ResetCandidate(); return; }
 
             var mon = MonitorFromWindow(fore, MonitorDefaultToNearest);
             var info = new MonitorInfo { cbSize = Marshal.SizeOf<MonitorInfo>() };
-            if (!GetMonitorInfo(mon, ref info)) return;
+            if (!GetMonitorInfo(mon, ref info)) { ResetCandidate(); return; }
 
             var monW = info.rcMonitor.Right - info.rcMonitor.Left;
             var monH = info.rcMonitor.Bottom - info.rcMonitor.Top;
-            if (monW <= 0 || monH <= 0) return;
+            if (monW <= 0 || monH <= 0) { ResetCandidate(); return; }
 
             // 面积比 ≥ 95% 就算盖满了（有的游戏旁边留一两像素，别为这个放过）
             var cover = (double)w * h / ((double)monW * monH);
-            if (cover < 0.95) return;
+            if (cover < 0.95) { ResetCandidate(); return; }
 
-            // 同一个窗口得连续站稳一会儿才算：桌面助手切换壁纸、加号面板弹出这类瞬间铺屏不算
+            // 同一个窗口得连续站稳一会儿才算：桌面助手切换壁纸、加号面板弹出这类瞬间铺屏不算。
+            // 上面所有 early return 都清候选：切走再切回同一窗口必须重新驻留满 DwellMs，
+            // 不能拿上次的 _candidateSince 直接判游戏
             if (_candidate != fore)
             {
                 _candidate = fore;
@@ -292,6 +297,10 @@ namespace SysDeck.Core
 
             return sb.ToString();
         }
+        // 进程名缓存 5 秒（与 CaptureGuard 同口径）：Poll 每秒数次，别每次新建 Process 对象
+        private static readonly Dictionary<uint, (string Name, int At)> NameCache = new();
+        private static readonly object NameCacheGate = new();
+
         private static string ProcessNameOf(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return string.Empty;
@@ -300,8 +309,24 @@ namespace SysDeck.Core
             {
                 GetWindowThreadProcessId(hwnd, out var pid);
                 if (pid == 0) return string.Empty;
-                using var p = Process.GetProcessById((int)pid);
-                return p.ProcessName;
+
+                var now = Environment.TickCount;
+                lock (NameCacheGate)
+                {
+                    if (NameCache.TryGetValue(pid, out var hit)
+                        && unchecked(now - hit.At) >= 0 && unchecked(now - hit.At) < 5000)
+                        return hit.Name;
+                }
+
+                string name;
+                using (var p = Process.GetProcessById((int)pid)) name = p.ProcessName;
+
+                lock (NameCacheGate)
+                {
+                    if (NameCache.Count > 256) NameCache.Clear();   // 挂一天也不会无限长
+                    NameCache[pid] = (name, now);
+                }
+                return name;
             }
             catch
             {

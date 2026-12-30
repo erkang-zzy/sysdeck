@@ -880,7 +880,7 @@ namespace SysDeck.UI
                 _animTickAt = Environment.TickCount;
                 Diag($"动画掉帧补一帧 t={_collapseT:0.00}");
                 try { BeginInvoke(new Action(() => AnimTick(_animGen))); }
-                catch (InvalidOperationException) { SettleAnim(); }
+                catch (Exception ex) when (ex is InvalidOperationException || ex is ObjectDisposedException) { SettleAnim(); }
             }
 
             // 尺寸兜底：稳定态下窗口必须正好是"该有的那一档"。任何一帧没落定（半截长条、
@@ -1069,7 +1069,7 @@ namespace SysDeck.UI
                 if (gen == _animGen && Alive && IsHandleCreated && _animating)
                 {
                     try { BeginInvoke(new Action(() => AnimTick(gen))); }
-                    catch (InvalidOperationException) { SettleAnim(); }   // 句柄没了：收尾，别把 _animating 卡在 true
+                    catch (Exception ex) when (ex is InvalidOperationException || ex is ObjectDisposedException) { SettleAnim(); }   // 句柄没了：收尾，别把 _animating 卡在 true
                 }
 
                 return;
