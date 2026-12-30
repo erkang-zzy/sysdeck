@@ -102,6 +102,9 @@ namespace SysDeck.UI{
          private DateTime _lastTrimAt = DateTime.MinValue;
          /// <summary>置顶重申定时器：游戏会把 z 序抢回去，低频推一次。</summary>
          private System.Windows.Forms.Timer? _topWatch;
+         [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(System.Drawing.Point point);
+         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
          [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
          private static readonly IntPtr TopMostFlag = new(-1);
          /// <summary>截图遮罩压着长条时暂停置顶重申：这 800ms 一推就会跳到遮罩上面，打断框选。</summary>
@@ -164,6 +167,7 @@ namespace SysDeck.UI{
             ;
              _topWatch.Tick += (_, _) => Core.Probe.Run("ReinforceTopMost", ReinforceTopMost);
              _topWatch.Start();
+             // 二级页降层轮询：鼠标和前台都不在本进程窗口上时，把二级页降回普通层
              // 截图遮罩检测：500ms 探一次（要枚举顶层窗口 + 对覆盖窗口开进程拿名字，
              // 原 200ms 太密；遮罩停留总在秒级，500ms 反应一样看不出差别），
              // 遮罩压着长条时停掉置顶重申（不让 800ms 那一推跳到遮罩上打断框选），遮罩消失自动恢复
@@ -385,10 +389,10 @@ namespace SysDeck.UI{
             _settings.MiniPinnedSet = true;
              _settings.Save();
              // 有子窗口也照样置顶：子窗口自己也是置顶的，主窗让出去只会被游戏盖住
-             TopMost = value;
              if (_detailForm is { IsDisposed: false } d1) d1.TopMost = value;
              if (_memoryForm is { IsDisposed: false } m1) m1.TopMost = value;
              if (_cacheForm is { IsDisposed: false } c1) c1.TopMost = value;
+             TopMost = value;
              EnsureOnTop();
              // 小长条和球是独立窗口，置顶开关也要一起生效（长条只看 Settings.MiniPinned，已和这里同步）            
             if (_mini is {
@@ -416,9 +420,11 @@ namespace SysDeck.UI{
              _dialogOpen = true;
              try {
                  var ok = value ? AutoStart.Enable(Application.ExecutablePath) : AutoStart.Disable();
-                 var actual = AutoStart.IsEnabled();
+                 var actual = AutoStart.IsEnabledFresh();   // 开关路径查真值，不读刚写入的缓存自证
                  if (!ok && actual != value) {
-                     MessageBox.Show(this, "计划任务设置失败，可能被系统或安全软件拦截。\r\n" + AutoStart.LastError, "SysDeck", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                     GlassDialog.PushModal();   // 置顶重申让路，别把主窗抬到系统弹窗上面
+                     try { MessageBox.Show(this, "计划任务设置失败，可能被系统或安全软件拦截。\r\n" + AutoStart.LastError, "SysDeck", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+                     finally { GlassDialog.PopModal(); }
                      
                 }
                  
@@ -552,7 +558,7 @@ namespace SysDeck.UI{
              
         }
          public void ShowAbout() {
-             new NoticeForm("关于", $"SysDeck v{AppVersion}  ·  zzy/qx", "硬件监控 + 内存优化 + 缓存清理", "传感器：LibreHardwareMonitor (MPL-2.0)", "内存统计：Windows 性能计数器（PDH）").Show(this);
+             new NoticeForm("关于", $"SysDeck v{AppVersion}  ·  zzy/qx", "硬件监控 + 内存优化 + 缓存清理", "传感器：LibreHardwareMonitor (MPL-2.0)", "内存统计：Windows 性能计数器（PDH）").ShowTopMost(this);
              
         }
          /// <summary>        /// 退出前先问一句：动作面板里「退出」紧挨着「设置」，手滑点错就没得救了。        /// 确认框复用玻璃风格的 ConfirmForm，跟内存优化、缓存清理那边同一个皮。        /// </summary>
@@ -570,9 +576,10 @@ namespace SysDeck.UI{
              ? _ball : this);
              bool ok;
              using (var dialog = new ConfirmForm("退出程序", "确定要退出SysDeck吗？", "退出", "取消", "退出后监控、长条和托盘图标都会关闭。", $"下次启动会读回当前设置（透明度 {(int)Math.Round(_settings.Opacity * 100)}%）。")) {
-                 dialog.TopMost = TopMost || _settings.TopMost;
-                 // 长条置顶时别被它压住                
-                ok = dialog.ShowDialog(owner) == DialogResult.OK;
+                 dialog.TopMost = true;
+                 GlassDialog.PushModal();
+                 try { ok = dialog.ShowDialog(owner) == DialogResult.OK; }
+                 finally { GlassDialog.PopModal(); }
                  
             }
              if (ok) ExitApp();
@@ -1223,8 +1230,8 @@ namespace SysDeck.UI{
                      _expanded = new Rectangle(Location, Size);
                      // 从球展开的主页面被拖离任务栏边缘：说明用户想把它当常驻小工具，直接收成小长条                    
                     if (_fromBall) {
-                         _settings.MiniX = Math.Max(0, Location.X);
-                         _settings.MiniY = Math.Max(0, Location.Y);
+                         _settings.MiniX = Location.X;   // 不钳 0：副屏在主屏左/上方时负坐标合法
+                         _settings.MiniY = Location.Y;
                          _fromBall = false;
                          CollapseToMini();
                          base.OnMouseUp(e);
@@ -1281,7 +1288,7 @@ namespace SysDeck.UI{
              
         }
          /// <summary>把已经开着的子窗口提到最前，但不激活它：不抢前台，任务栏就不会跟着弹出来。</summary>
-         private static void BringChildToFront(Form? child) {
+         private void BringChildToFront(Form? child) {
              if (child == null || child.IsDisposed || child.Handle == IntPtr.Zero) return;
              if (child.TopMost) Nudge(child);
              else child.BringToFront();
@@ -1299,6 +1306,7 @@ namespace SysDeck.UI{
              if (TestMode) return;   // 自检里别插手，免得干扰点击/截图时序
              if (_captureHold) return;   // 正在截图：这时候往上推就等于把自己塞进截图
              if (!_settings.MiniPinned) return;
+             if (GlassDialog.ModalOpen) return;   // 模态弹窗开着：别推 z 序盖住它
              Nudge(_mini);
              Nudge(_ball);
              if (TopMost) Nudge(this);
@@ -1513,7 +1521,7 @@ namespace SysDeck.UI{
          public System.Threading.Tasks.Task SilentOptimizeAsync() {
              return System.Threading.Tasks.Task.Run(() => {
                  try {
-                     MemoryOptimizer.OptimizeAll(Array.Empty<int>(), true, true, true); 
+                     MemoryOptimizer.DeepBoost();   // 小火箭是深度加速：全机工作集+系统缓存 
                 } catch {
                      // 一键加速是静默的：失败也不弹窗，下一次采样照常刷新数值                
                     
@@ -1900,8 +1908,10 @@ namespace SysDeck.UI{
              bool go;
              using (var dialog = new ConfirmForm("发现新版本", "v" + Updater.VersionText + " → v" + info.Version, "下载并更新", "稍后", lines.ToArray())) {
                  dialog.Detail = string.IsNullOrWhiteSpace(info.Notes) ? string.Empty : info.Notes.Trim();
-                 dialog.TopMost = TopMost || _settings.TopMost;
-                 go = dialog.ShowDialog(PickOwner()) == DialogResult.OK;
+                 dialog.TopMost = true;
+                 GlassDialog.PushModal();
+                 try { go = dialog.ShowDialog(PickOwner()) == DialogResult.OK; }
+                 finally { GlassDialog.PopModal(); }
                  
             }
              if (go) DownloadAndApply(info);
@@ -1919,8 +1929,7 @@ namespace SysDeck.UI{
          private void DownloadAndApply(UpdateInfo info) {
              _updateBusy = true;
              var notice = new NoticeForm("正在下载更新", "v" + info.Version + " · " + (info.Size / 1048576.0).ToString("0.0") + " MB", "下载完成后会自动重启，请不要手动关闭程序。");
-             notice.TopMost = true;
-             notice.Show(PickOwner());
+             notice.ShowTopMost(PickOwner());
              ThreadPool.QueueUserWorkItem(_ => {
                  Directory.CreateDirectory(Updater.UpdateDir); var package = Updater.PackagePath; var ok = Updater.TryDownload(info, package, out var error); try {
                      BeginInvoke(new Action(() => {
@@ -2003,8 +2012,10 @@ namespace SysDeck.UI{
         }
          private void ShowNotice(string title, string lead, params string[] lines) {
              using var dialog = new NoticeForm(title, lead, lines);
-             dialog.TopMost = TopMost || _settings.TopMost || !Visible;
-             dialog.ShowDialog(PickOwner());
+             dialog.TopMost = true;
+             GlassDialog.PushModal();
+             try { dialog.ShowDialog(PickOwner()); }
+             finally { GlassDialog.PopModal(); }
              
         }
          private void PersistPosition() {

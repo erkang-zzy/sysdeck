@@ -50,7 +50,10 @@ namespace SysDeck.UI
             params string[] lines)
         {
             using var dialog = new ConfirmForm(title, lead, okText, cancelText, lines);
-            return dialog.ShowDialog(owner) == DialogResult.OK;
+            dialog.TopMost = true;   // 和自家窗口同一 topmost 波段，别被 owner 盖住
+            GlassDialog.PushModal();
+            try { return dialog.ShowDialog(owner) == DialogResult.OK; }
+            finally { GlassDialog.PopModal(); }
         }
 
         protected override void DrawBody(Graphics g)

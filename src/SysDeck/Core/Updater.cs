@@ -484,9 +484,41 @@ namespace SysDeck.Core
                     if (Directory.GetFileSystemEntries(UpdateDir).Length == 0) Directory.Delete(UpdateDir, true);
                 }
 
-                // 迁移：以前版本把 update 和 .bak 写在 exe 旁边，这里替它们收尾
-                var legacyUpdate = Path.Combine(InstallDir, "update");
-                try { if (Directory.Exists(legacyUpdate)) Directory.Delete(legacyUpdate, true); } catch { }
+                // 迁移：以前版本把 update 和 .bak 写在 exe 旁边，这里替它们收尾。
+                // 但 exe 旁名为 update 的目录未必是我们的（程序放桌面/项目目录时很常见）：
+                // 根目录是 junction/符号链接跳过；目录里只要有白名单外的文件就整目录跳过；
+                // 只删确切的已知残留文件名，目录空了才删目录，绝不整目录递归删。
+                try
+                {
+                    var legacyUpdate = Path.Combine(InstallDir, "update");
+                    if (Directory.Exists(legacyUpdate) &&
+                        (File.GetAttributes(legacyUpdate) & FileAttributes.ReparsePoint) == 0)
+                    {
+                        var known = new[] { "SysDeck.exe.new", "SysDeck.exe.new.sig",
+                                            "SysDeck.previous.exe", "SysDeckApply.exe" };
+                        var entries = Directory.GetFileSystemEntries(legacyUpdate);
+                        var onlyKnown = true;
+                        foreach (var entry in entries)
+                        {
+                            var name = Path.GetFileName(entry);
+                            var match = false;
+                            foreach (var k in known)
+                                if (string.Equals(name, k, StringComparison.OrdinalIgnoreCase)) match = true;
+                            if (!match || Directory.Exists(entry)) onlyKnown = false;
+                        }
+                        if (onlyKnown)
+                        {
+                            foreach (var name in known)
+                            {
+                                var file = Path.Combine(legacyUpdate, name);
+                                if (File.Exists(file)) TryDelete(file);
+                            }
+                            if (Directory.GetFileSystemEntries(legacyUpdate).Length == 0)
+                                Directory.Delete(legacyUpdate, false);
+                        }
+                    }
+                }
+                catch { }
                 try { if (File.Exists(ExePath + ".bak")) TryDelete(ExePath + ".bak"); } catch { }
             }
             catch { }

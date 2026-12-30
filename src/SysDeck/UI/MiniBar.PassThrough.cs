@@ -51,7 +51,8 @@ namespace SysDeck.UI
         private int _ptMode;          // 当前档位：0 关 / 1 全程 / 2 智能（每轮现读设置，改完立刻生效）
         private bool _ptActive;       // 当前这一刻真的在穿透（= 开了 && 置顶 && 展开）
         private bool _ptArmed;        // 已武装：窗口现在可点
-        private int _ptDwellStart = -1;   // 驻留计时起点（-1 = 没在计时；不用 0，开机 49.7 天后 TickCount 会真的到 0）
+        private bool _ptDwelling;         // 是否在驻留计时（不能用 TickCount 哨兵：开机 24.8 天后它为负，负哨兵会让驻留永远重置）
+        private int _ptDwellStart;        // 驻留计时起点（TickCount，只在 _ptDwelling 时有效）
         private Point _ptEntry;       // 进入点：位移以它为圆心，不是累计路程
         private PtZone _ptZone = PtZone.None;   // 正在驻留 / 已武装的按钮
         private int _ptArmedAt;
@@ -229,7 +230,7 @@ namespace SysDeck.UI
                 if (_ptArmed)
                 {
                     _ptArmed = false;
-                    _ptDwellStart = -1;
+                    _ptDwelling = false;
                     _ptZone = PtZone.None;
                 }
 
@@ -294,8 +295,9 @@ namespace SysDeck.UI
             }
 
             var now = Environment.TickCount;
-            if (_ptDwellStart < 0 || zone != _ptZone)
+            if (!_ptDwelling || zone != _ptZone)
             {
+                _ptDwelling = true;
                 _ptDwellStart = now;
                 _ptEntry = cursor;
                 _ptZone = zone;
@@ -356,11 +358,18 @@ namespace SysDeck.UI
             PtLog($"ARM zone={zone} 驻留={dwellMs}ms exstyle=0x{GetExStyle(Handle):X8}");
         }
 
+        /// <summary>武装期间真点了按钮就刷新 8 秒兜底：兜底防的是"停在按钮上一直没点"，
+        /// 连点超过 8 秒不该中途被收回、让下一次点击穿透到下层。</summary>
+        private void PtNoteClick()
+        {
+            if (_ptArmed) _ptArmedAt = Environment.TickCount;
+        }
+
         private void PtDisarm(string reason)
         {
             if (!_ptArmed) return;
             _ptArmed = false;
-            _ptDwellStart = -1;
+            _ptDwelling = false;
             _ptZone = PtZone.None;
             PtApplyStyle(true);
             ClearHover();
@@ -369,9 +378,9 @@ namespace SysDeck.UI
 
         private void PtResetDwell(string reason)
         {
-            if (_ptDwellStart < 0 && _ptZone == PtZone.None) return;
+            if (!_ptDwelling && _ptZone == PtZone.None) return;
             PtLog($"驻留清零 zone={_ptZone} reason={reason}");
-            _ptDwellStart = -1;
+            _ptDwelling = false;
             _ptZone = PtZone.None;
         }
 

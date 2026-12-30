@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 
 namespace SysDeck.Core
 {
@@ -31,7 +32,52 @@ namespace SysDeck.Core
 
         private static string SandboxMarker => Path.Combine(Path.GetTempPath(), "sysdeck-autostart-sandbox.txt");
 
-        public static bool IsEnabled() => Sandbox ? File.Exists(SandboxMarker) : Run("/query", "/tn", TaskName) == 0;
+        // IsEnabled 被岛面板每 900ms 重绘调用，同步 schtasks /query 实测约 120ms，
+        // 不能跑在 UI 线程上：返回缓存值，过期（30 秒）在后台线程刷新。
+        // 首次调用还没有缓存，同步查一次拿到真值；Enable/Disable 成功后立即更新缓存，
+        // 开关状态当场就是对的。外部改了计划任务，面板最迟 30 秒后反映。
+        private static volatile bool _cachedEnabled;
+        private static volatile bool _hasCache;
+        private static long _cacheAtMs;
+        private static int _refreshing;
+
+        private static bool Query() => Run("/query", "/tn", TaskName) == 0;
+
+        private static void StoreCache(bool value)
+        {
+            _cachedEnabled = value;
+            _cacheAtMs = Environment.TickCount;
+            _hasCache = true;
+        }
+
+        /// <summary>开关路径专用：直接查真值并更新缓存（不在 900ms 热路径上）。</summary>
+        public static bool IsEnabledFresh()
+        {
+            if (Sandbox) return File.Exists(SandboxMarker);
+            StoreCache(Query());
+            return _cachedEnabled;
+        }
+
+        public static bool IsEnabled()
+        {
+            if (Sandbox) return File.Exists(SandboxMarker);
+            if (!_hasCache)
+            {
+                StoreCache(Query());
+                return _cachedEnabled;
+            }
+            var age = Environment.TickCount - _cacheAtMs;
+            if ((age < 0 || age >= 30000) && Interlocked.Exchange(ref _refreshing, 1) == 0)
+            {
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try { StoreCache(Query()); }
+                    catch { _cacheAtMs = Environment.TickCount; }   // 失败也推进时间戳，别每 900ms 排一个 schtasks
+                    finally { Interlocked.Exchange(ref _refreshing, 0); }
+                });
+            }
+            return _cachedEnabled;
+        }
 
         public static bool Enable(string exePath)
         {
@@ -62,7 +108,9 @@ namespace SysDeck.Core
                 return false;
             }
 
-            return Run("/create", "/tn", TaskName, "/tr", Launcher, "/sc", "onlogon", "/rl", "highest", "/f") == 0;
+            var created = Run("/create", "/tn", TaskName, "/tr", Launcher, "/sc", "onlogon", "/rl", "highest", "/f") == 0;
+            if (created) StoreCache(true);
+            return created;
         }
 
         public static bool Disable()
@@ -74,8 +122,9 @@ namespace SysDeck.Core
             }
 
             var ok = true;
-            if (IsEnabled()) ok = Run("/delete", "/tn", TaskName, "/f") == 0;
+            if (Query()) ok = Run("/delete", "/tn", TaskName, "/f") == 0;   // 删除前查真值，不信缓存
             try { if (File.Exists(Launcher)) File.Delete(Launcher); } catch { }
+            if (ok) StoreCache(false);
             return ok;
         }
 

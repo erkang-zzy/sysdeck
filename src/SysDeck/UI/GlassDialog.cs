@@ -49,6 +49,14 @@ namespace SysDeck.UI
         private Point _dragCursor;
         private Point _dragOrigin;
 
+        /// <summary>模态弹窗开着时为 true：置顶重申必须让路，否则 owner 被推成 topmost
+        /// 会盖住非 topmost 的模态弹窗——弹窗看不见但模态循环吃掉所有输入，像卡死。</summary>
+        private static int _modalCount;   // 只允许 UI 线程增减，Interlocked 是防以后后台弹窗踩坑
+        internal static bool ModalOpen => System.Threading.Volatile.Read(ref _modalCount) > 0;
+        internal static void PushModal() => System.Threading.Interlocked.Increment(ref _modalCount);
+        internal static void PopModal() => System.Threading.Interlocked.Decrement(ref _modalCount);
+
+
         protected string TitleText { get; }
         protected string StatusText { get; set; } = string.Empty;
         protected float LogicalWidth { get; }

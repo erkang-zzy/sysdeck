@@ -1712,6 +1712,7 @@ namespace SysDeck.UI
         {
             if (e.Button == MouseButtons.Left)
             {
+                PtNoteClick();   // 智能穿透武装期间连点，刷新 8 秒兜底，别点到一半被收回
                 _tip.Hide(this);             // 点下去就先收气泡，别挡着
 
                 // 收起成线时，点哪儿都是"展开"，不弹面板；

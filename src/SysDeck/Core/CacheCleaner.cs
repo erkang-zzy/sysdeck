@@ -136,7 +136,8 @@ namespace SysDeck.Core
         {
             try
             {
-                var info = new ProcessStartInfo("sc.exe", $"query {name}")
+                // 绝对路径：相对名会先搜程序所在目录，exe 旁预置 sc.exe 就能借管理员上下文运行
+                var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "sc.exe"), $"query {name}")
                 {
                     CreateNoWindow = true,
                     UseShellExecute = false,

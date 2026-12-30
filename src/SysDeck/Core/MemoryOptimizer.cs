@@ -54,7 +54,7 @@ namespace SysDeck.Core
         private const int MemoryEmptyWorkingSets = 2;       // 一条命令清掉所有进程的工作集
         private const int MemoryFlushModifiedList = 3;
         private const int MemoryPurgeStandbyList = 4;
-        private const int MemoryPurgeLowPriorityStandbyList = 6;
+        private const int MemoryPurgeLowPriorityStandbyList = 5;   // 枚举值 5；6 是 MemoryCommandMax 哨兵
 
         /// <summary>注册表缓存回收（Win8.1 起支持，老系统返回非 0，调用方直接忽略）。</summary>
         private const int SystemRegistryReconciliationInformation = 155;
@@ -142,7 +142,9 @@ namespace SysDeck.Core
             if (modified) ok &= Purge(MemoryFlushModifiedList) == 0;
             if (standby)
             {
-                ok &= Purge(MemoryPurgeLowPriorityStandbyList) == 0;
+                // 低优先待机列表老系统/精简系统可能没有，失败不计入 ok；
+                // 真正决定成败的是下面的 MemoryPurgeStandbyList
+                Purge(MemoryPurgeLowPriorityStandbyList);
                 ok &= Purge(MemoryPurgeStandbyList) == 0;
             }
 
@@ -217,8 +219,23 @@ namespace SysDeck.Core
         }
 
         /// <summary>
-        /// 一键优化：先修剪勾选的进程（页面进入待机列表），再统一清空待机/已修改/文件缓存，
-        /// 这样这些页面才是真正回到空闲列表。
+        /// 小火箭深度加速专用：全机工作集修剪 + 三项系统缓存 + 注册表缓存。
+        /// 全机修剪只允许走这里——内存优化页勾系统缓存不该连带修剪没勾选的进程，
+        /// 后台自动清理更不碰进程（OptimizeCachesOnly）。
+        /// </summary>
+        public static void DeepBoost()
+        {
+            if (DryRun) { System.Threading.Thread.Sleep(300); return; }
+            PreparePrivileges();
+            PurgeAllWorkingSets();
+            PurgeSystemCaches(true, true, true);
+            PurgeRegistryCache();
+        }
+
+        /// <summary>
+        /// 内存优化页：只修剪勾选的进程（页面进入待机列表），再按勾选清空待机/已修改/文件缓存，
+        /// 这样这些页面才是真正回到空闲列表。没勾选的进程一律不动，
+        /// 所以释放量会比小火箭深度加速小，这是预期行为。
         /// </summary>
         public static TrimResult OptimizeAll(IEnumerable<int> processIds, bool standby, bool modified, bool fileCache)
         {
@@ -233,9 +250,6 @@ namespace SysDeck.Core
 
             var result = new TrimResult { FreeBefore = FreeBytes() };
             var trimmedWorkingSet = 0L;
-
-            if (standby || modified || fileCache)
-                PurgeAllWorkingSets();   // 勾了任何系统缓存，都先把全机工作集推出来再清
 
             foreach (var id in processIds)
             {

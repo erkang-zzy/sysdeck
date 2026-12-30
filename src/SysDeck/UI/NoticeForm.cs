@@ -55,6 +55,23 @@ namespace SysDeck.UI
             }
         }
 
+        /// <summary>
+        /// 置顶显示：内存页/缓存页跟随主窗 TopMost，非置顶的提示窗会被它们盖住；
+        /// 同时登记 ModalOpen 让置顶重申让路，否则 800ms 后二级页又被抬到提示窗上面。
+        /// 关闭时自动注销。所有 NoticeForm 都应走这里，不要直接 Show。
+        /// </summary>
+        public NoticeForm ShowTopMost(IWin32Window owner)
+        {
+            // 登记 ModalOpen：二级页参与 800ms 重申，不登记会被抬起的二级页盖住
+            TopMost = true;
+            GlassDialog.PushModal();
+            FormClosed += (_, _) => GlassDialog.PopModal();
+            Show(owner);
+            BringToFront();
+            Activate();
+            return this;
+        }
+
         protected override void Execute(string key)
         {
             if (key == "ok") Close();

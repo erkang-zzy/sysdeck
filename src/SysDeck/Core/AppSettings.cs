@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -240,13 +240,13 @@ namespace SysDeck.Core
             Num("AutoCleanPercent", s => s.AutoCleanPercent, (s, v) => s.AutoCleanPercent = v, 50, 99),
             Num("AutoCleanIntervalMin", s => s.AutoCleanIntervalMin, (s, v) => s.AutoCleanIntervalMin = v, 1, 720),
 
-            Num("WindowX", s => s.WindowX, (s, v) => s.WindowX = v, -1, 100000),
-            Num("WindowY", s => s.WindowY, (s, v) => s.WindowY = v, -1, 100000),
-            Num("BallX", s => s.BallX, (s, v) => s.BallX = v, -1, 100000),
-            Num("BallY", s => s.BallY, (s, v) => s.BallY = v, -1, 100000),
+            Num("WindowX", s => s.WindowX, (s, v) => s.WindowX = v, -100000, 100000),
+            Num("WindowY", s => s.WindowY, (s, v) => s.WindowY = v, -100000, 100000),
+            Num("BallX", s => s.BallX, (s, v) => s.BallX = v, -100000, 100000),
+            Num("BallY", s => s.BallY, (s, v) => s.BallY = v, -100000, 100000),
             Num("BallEdge", s => s.BallEdge, (s, v) => s.BallEdge = v, 0, 3),
-            Num("MiniX", s => s.MiniX, (s, v) => s.MiniX = v, -1, 100000),
-            Num("MiniY", s => s.MiniY, (s, v) => s.MiniY = v, -1, 100000)
+            Num("MiniX", s => s.MiniX, (s, v) => s.MiniX = v, -100000, 100000),
+            Num("MiniY", s => s.MiniY, (s, v) => s.MiniY = v, -100000, 100000)
         };
 
         /// <summary>底板透明度下限：再低就看不清字了，配置里写了 0 也拉回这里。</summary>
@@ -275,7 +275,11 @@ namespace SysDeck.Core
             {
                 if (!File.Exists(FilePath))
                 {
-                    // 全新安装：不跑迁移，直接按默认值起（迁移只针对老配置里缺字段的情况）
+                    // 全新安装：不跑迁移，直接按默认值起（迁移只针对老配置里缺字段的情况）。
+                    // 迁移标记必须直接置真：否则首次保存把 false 写盘，下次启动 Finish
+                    // 会把用户刚设的置顶/图钉当老配置迁移清掉。
+                    settings.PinDefaulted = true;
+                    settings.MiniPinnedSet = true;
                     return settings;
                 }
 
@@ -308,6 +312,10 @@ namespace SysDeck.Core
         /// <summary>老配置的两次一次性迁移，读完统一处理。</summary>
         private static AppSettings Finish(AppSettings settings)
         {
+            // 先记住迁移前的置顶：下面清 TopMost 之后再拿它推导 MiniPinned 就永远是 false，
+            // "沿用原来的置顶习惯"必须用清之前的原值。
+            var wasTopMost = settings.TopMost;
+
             // 0.1.10 起默认不置顶：老配置里没有 PinDefaulted 就清一次置顶，只清这一次
             if (!settings.PinDefaulted)
             {
@@ -318,7 +326,7 @@ namespace SysDeck.Core
             // 0.2.2 起小长条和图钉独立：老配置没有 MiniPinned 就沿用原来的置顶习惯
             if (!settings.MiniPinnedSet)
             {
-                settings.MiniPinned = settings.TopMost;
+                settings.MiniPinned = wasTopMost;
                 settings.MiniPinnedSet = true;
             }
 

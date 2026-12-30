@@ -31,8 +31,6 @@ namespace SysDeck
                 args = Array.FindAll(args, a => a != "--diag");
             }
 
-            MainForm.TestMode = args.Length > 0 && args[0].StartsWith("--");
-
             // --fakeoldos：把本机伪装成 Win10 来验「任务栏透明仅 Win11」这条门槛。
             // 不用环境变量传，是因为程序要提权，UAC 拉起的新进程不继承父进程环境变量（实测失效）。
             if (Array.IndexOf(args, "--fakeoldos") >= 0)
@@ -40,6 +38,11 @@ namespace SysDeck
                 Environment.SetEnvironmentVariable("SYSDeck_FAKE_OLDOS", "1");
                 args = Array.FindAll(args, a => a != "--fakeoldos");
             }
+
+            // TestMode 只认已知的自检模式。--diag/--noblur/--stalltrace 是正常运行开关，
+            // 拼错的未知参数也会落入正常启动——这些都不能带着 TestMode 常驻
+            // （它会关掉点外收起、任务栏应用等真实行为，且没有任何提示）。
+            MainForm.TestMode = args.Length > 0 && IsTestModeArg(args[0]);
 
             // 自更新：旧进程带参拉起本程序，等它退干净后原位替换，替换/启动失败自动回滚
             if (args.Length >= 3 && args[0] == "--apply-update")
@@ -299,6 +302,17 @@ namespace SysDeck
             Application.Run(new MainForm(startInMini: true));
             Core.StallWatch.Stop();
         }
+
+        /// <summary>已知的自检模式（与 Main 里的分发保持一致，新增自检模式记得加进来）。</summary>
+        private static bool IsTestModeArg(string arg) => Array.IndexOf(new[]
+        {
+            "--updatetest", "--hwsplit", "--selftest", "--snapshot", "--gametest",
+            "--memopen", "--leaktest", "--memdump", "--poptest", "--tbprobe",
+            "--hittest", "--hittestlive", "--tbtest", "--menutest", "--stalltest",
+            "--statetest", "--balltest", "--ball360test", "--zoomtest", "--starttest",
+            "--animfuzz", "--hovertest", "--linetest", "--pttest", "--fpsprobe",
+            "--fpsdump", "--fpstest", "--fpsparity", "--boottrace", "--exittest"
+        }, arg) >= 0;
 
         /// <summary>
         /// 启动 / 退出卡顿的复现器：脚本化地走一遍"开机跑起来 → 自己退出"，
@@ -1635,17 +1649,28 @@ namespace SysDeck
             var log = new System.Text.StringBuilder();
             log.AppendLine("初始（桌面）判定=" + Core.TaskbarState.Current());
 
+            // 先记下原本就开着的记事本 PID：收尾只关自己启动后新增的，
+            // 绝不能按进程名全杀——用户原先开着的记事本可能有未保存内容。
+            var preExisting = new HashSet<int>();
+            foreach (var np in Process.GetProcessesByName("notepad"))
+            {
+                preExisting.Add(np.Id);
+                np.Dispose();
+            }
+
             var started = Process.Start(new ProcessStartInfo("notepad.exe") { UseShellExecute = true });
             try
             {
-                // Win11 的记事本可能是"起一个进程马上转交另一个进程"，所以按进程名反查带窗口的那个
+                // Win11 的记事本可能是"起一个进程马上转交另一个进程"，所以按进程名反查带窗口的那个，
+                // 但只认启动后新增的 PID，原本就开着的窗口不能拿来当测试对象
                 var h = IntPtr.Zero;
                 for (var i = 0; i < 40 && h == IntPtr.Zero; i++)
                 {
                     Thread.Sleep(100);
                     foreach (var np in Process.GetProcessesByName("notepad"))
                     {
-                        if (np.MainWindowHandle != IntPtr.Zero) { h = np.MainWindowHandle; break; }
+                        if (!preExisting.Contains(np.Id) && np.MainWindowHandle != IntPtr.Zero) { h = np.MainWindowHandle; np.Dispose(); break; }
+                        np.Dispose();
                     }
                 }
 
@@ -1683,9 +1708,12 @@ namespace SysDeck
             finally
             {
                 try { if (started is { HasExited: false }) started.Kill(); } catch { }
+                started?.Dispose();
+                // 只杀自己启动后新增的记事本（转交进程也算新增），原本开着的一律不动
                 foreach (var np in Process.GetProcessesByName("notepad"))
                 {
-                    try { np.Kill(); } catch { }
+                    try { if (!preExisting.Contains(np.Id)) np.Kill(); } catch { }
+                    np.Dispose();
                 }
                 Core.TaskbarState.Stop();
             }

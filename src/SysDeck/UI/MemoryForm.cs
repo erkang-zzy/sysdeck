@@ -384,7 +384,7 @@ namespace SysDeck.UI
             if (pids.Count == 0 && !_sysChecked[SysStandby] && !_sysChecked[SysModified] && !_sysChecked[SysFileCache])
             {
                 new NoticeForm("提示", "还没有选中的项目", "请先勾选要优化的系统缓存或进程，再点一键优化。")
-                    .Show(this);
+                    .ShowTopMost(this);
                 return;
             }
 
@@ -430,7 +430,7 @@ namespace SysDeck.UI
             lines.Add($"真正回到空闲列表：{Format.Bytes(result.FreedBytes)}");
             lines.Add($"空闲内存 {Format.Bytes((long)result.FreeBefore)} → {Format.Bytes((long)result.FreeAfter)}");
 
-            new NoticeForm("优化完成", "优化已经执行完毕", lines.ToArray()).Show(this);
+            new NoticeForm("优化完成", "优化已经执行完毕", lines.ToArray()).ShowTopMost(this);
 
             await RescanAsync();
         }
