@@ -79,6 +79,8 @@ namespace SysDeck.UI{
          private MiniBar? _mini;
          /// <summary>游戏（全屏）检测：命中时把长条切成竖排 OSD 样式。</summary>
          private readonly GameWatcher _game;
+         /// <summary>健康提醒引擎：挂在 3 秒采样 tick 上，全屏休息/空闲重置/合并都在里面。</summary>
+         private readonly HealthEngine _health;
          private DetailForm? _detailForm;
          private MemoryForm? _memoryForm;
          private CacheForm? _cacheForm;
@@ -128,6 +130,8 @@ namespace SysDeck.UI{
              _settings = AppSettings.Load();
              _game = new GameWatcher();
              _game.Changed += OnGameChanged;
+             _health = new HealthEngine(this);
+             Microsoft.Win32.SystemEvents.SessionSwitch += OnSessionSwitch;
             Theme.Set((ThemeKind)Num.Clamp(_settings.Theme, 0, 2));
              _startInMini = startInMini;
              _appStarted = DateTime.Now;
@@ -274,6 +278,8 @@ namespace SysDeck.UI{
                      return;
                      
                 }
+                 Microsoft.Win32.SystemEvents.SessionSwitch -= OnSessionSwitch;
+                 try { _health.Dispose(); } catch { /* 退出路径不能抛 */ }
                  _timer.Stop();
                  _timer.Dispose();
                  Core.StallWatch.Phase("退出·清理");
@@ -358,6 +364,22 @@ namespace SysDeck.UI{
              
         }
          public AppSettings Settings => _settings;
+         internal HealthEngine Health => _health;
+         internal bool GameInGame => _game.InGame;
+
+         /// <summary>健康提醒到期前预通知：右下角托盘气泡，5 秒后全屏休息。</summary>
+         internal void ShowHealthBalloon(string title, string text)
+         {
+             _tray.BalloonTipTitle = title;
+             _tray.BalloonTipText = text;
+             _tray.BalloonTipIcon = ToolTipIcon.Info;
+             _tray.ShowBalloonTip(5000);
+         }
+
+         private void OnSessionSwitch(object sender, Microsoft.Win32.SessionSwitchEventArgs e) {
+             if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLock) _health.SetLocked(true);
+             else if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) _health.SetLocked(false);
+         }
 
          /// <summary>
         /// 游戏状态翻转：把小长条切成/切回竖排 OSD 样式。
@@ -571,6 +593,13 @@ namespace SysDeck.UI{
              menu.Items.Add(BuildTaskbarMenu());
              menu.Items.Add(BuildPenetrateMenu());
              menu.Items.Add(new ToolStripSeparator());
+             var healthItem = ThemedMenu.Item("暂停健康提醒", () => _health.TogglePause());
+             menu.Opening += (_, _) => {
+                 var text = _health.Paused ? "恢复健康提醒" : "暂停健康提醒";
+                 if (healthItem.Text != text) healthItem.Text = text;
+                 healthItem.Enabled = _settings.HealthEnabled;
+             };
+             menu.Items.Add(healthItem);
              menu.Items.Add(ThemedMenu.Item("检查更新…", () => CheckUpdates(true)));
              menu.Items.Add(new ToolStripSeparator());
              menu.Items.Add(ThemedMenu.Item("关于 SysDeck", ShowAbout));
@@ -870,6 +899,7 @@ namespace SysDeck.UI{
              ball) ball.UpdateStats((int)Math.Round(CpuPercent), (int)Math.Round(CpuTemp), RamPercent);
              Core.Probe.Run("Sample/小长条", RefreshMiniItems);
              Core.Probe.Run("Sample/主窗重绘", Render);
+             _health.Tick();   // 自包 try/catch，健康逻辑不带崩监控主链路
              
         }
          /// <summary>传感器就绪前的快速刷新：只跑不依赖驱动的读数，让数字立刻有值。</summary>

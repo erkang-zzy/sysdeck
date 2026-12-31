@@ -1126,6 +1126,21 @@ namespace SysDeck
             t.GetMethod("SetTab", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
                 ?.Invoke(panel, new object[] { 0 });
 
+            // 健康提醒 tab：切过去读布局，护眼档位格热区应命中 140 段，测完切回
+            t.GetMethod("SetTab", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?.Invoke(panel, new object[] { 3 });
+            var healthPickAt = t.GetMethod("HealthPickRect",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            if (healthPickAt != null && hitTest != null)
+            {
+                var hp = (RectangleF)healthPickAt.Invoke(null, new object[] { 0, 1 })!;
+                var hpClient = new Point((int)((hp.X + hp.Width / 2f) * s), (int)((hp.Y + hp.Height / 2f) * s));
+                var hpHit = (int)hitTest.Invoke(panel, new object[] { hpClient })!;
+                log.AppendLine($"健康护眼档位格 {hp} → hit={hpHit}（应为 141）");
+            }
+            t.GetMethod("SetTab", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?.Invoke(panel, new object[] { 0 });
+
             // 放至托盘：点了应该收成球，再把球点回来
             if (live)
             {
@@ -3901,6 +3916,32 @@ namespace SysDeck
                     $"阈值右={p2.Right} 间隔右={m2.Right} 内容右={contentRight}");
                 log.Check("阈值组与间隔组左右不重叠", p2.Right <= m0.Left, $"阈值右={p2.Right} 间隔左={m0.Left}");
                 log.Check("同一行排布", Math.Abs(p0.Y - m0.Y) < 0.5f, $"阈值Y={p0.Y} 间隔Y={m0.Y}");
+            }
+
+            // 健康提醒：默认关、默认间隔 20/45/60、休息 60 秒；第四 tab 内容不压 footer
+            log.Check("健康提醒默认关闭", !defaults.HealthEnabled);
+            log.Eq("护眼默认间隔（分钟）", defaults.EyeMinutes, 20);
+            log.Eq("久坐默认间隔（分钟）", defaults.SitMinutes, 45);
+            log.Eq("喝水默认间隔（分钟）", defaults.WaterMinutes, 60);
+            log.Eq("休息默认时长（秒）", defaults.RestSeconds, 60);
+            var contentBottom = panelType.GetMethod("LayoutContentBottom", Stat);
+            var footerTop = panelType.GetMethod("LayoutFooterTop", Stat);
+            var healthPick = panelType.GetMethod("HealthPickRect", Stat);
+            log.Check("反射取到健康提醒布局接口",
+                contentBottom != null && footerTop != null && healthPick != null,
+                "改名的话下面是空转");
+            if (contentBottom != null && footerTop != null && healthPick != null)
+            {
+                for (var tab = 0; tab < 4; tab++)
+                {
+                    var bottom = (float)contentBottom.Invoke(null, new object[] { tab })!;
+                    var top = (float)footerTop.Invoke(null, new object[] { tab })!;
+                    log.Check($"tab{tab} 内容底不压 footer", bottom <= top + 0.5f,
+                        $"内容底={bottom} footer顶={top}");
+                }
+                var hp = (RectangleF)healthPick.Invoke(null, new object[] { 0, 1 })!;
+                log.Check("健康档位格在内容区内", hp.Width > 0 && hp.Right <= contentRight,
+                    $"格子={hp} 内容右={contentRight}");
             }
 
             // 定时阈值清理的显示入口已经搬去设置页，内存页里没有 AutoTitleTop / AutoMinRow 了，

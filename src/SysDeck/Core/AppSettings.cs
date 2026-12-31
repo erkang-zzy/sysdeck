@@ -74,6 +74,19 @@ namespace SysDeck.Core
         public int AutoCleanPercent { get; set; } = 85;
         public int AutoCleanIntervalMin { get; set; } = 30;
 
+        /// <summary>健康提醒：默认关，用户手动开（免得升级后突然弹全屏）。</summary>
+        public bool HealthEnabled { get; set; } = false;
+        public bool EyeEnabled { get; set; } = true;
+        public bool SitEnabled { get; set; } = true;
+        public bool WaterEnabled { get; set; } = true;
+        public int EyeMinutes { get; set; } = 20;
+        public int SitMinutes { get; set; } = 45;
+        public int WaterMinutes { get; set; } = 60;
+        public int RestSeconds { get; set; } = 60;
+        public int PreNotifySeconds { get; set; } = 5;
+        /// <summary>离开电脑回来自动重置健康计时（默认开）。</summary>
+        public bool IdleResetEnabled { get; set; } = true;
+
         public int WindowX { get; set; } = -1;
         public int WindowY { get; set; } = -1;
 
@@ -239,6 +252,18 @@ namespace SysDeck.Core
             Flag("AutoCleanEnabled", s => s.AutoCleanEnabled, (s, v) => s.AutoCleanEnabled = v),
             Num("AutoCleanPercent", s => s.AutoCleanPercent, (s, v) => s.AutoCleanPercent = v, 50, 99),
             Num("AutoCleanIntervalMin", s => s.AutoCleanIntervalMin, (s, v) => s.AutoCleanIntervalMin = v, 1, 720),
+
+            // 健康提醒：手改任意间隔不吸附档位，但必须有安全下限（写 0 会每 3 秒弹一次全屏）
+            Flag("HealthEnabled", s => s.HealthEnabled, (s, v) => s.HealthEnabled = v),
+            Flag("EyeEnabled", s => s.EyeEnabled, (s, v) => s.EyeEnabled = v),
+            Flag("SitEnabled", s => s.SitEnabled, (s, v) => s.SitEnabled = v),
+            Flag("WaterEnabled", s => s.WaterEnabled, (s, v) => s.WaterEnabled = v),
+            Num("EyeMinutes", s => s.EyeMinutes, (s, v) => s.EyeMinutes = v, 1, 480),
+            Num("SitMinutes", s => s.SitMinutes, (s, v) => s.SitMinutes = v, 1, 480),
+            Num("WaterMinutes", s => s.WaterMinutes, (s, v) => s.WaterMinutes = v, 1, 480),
+            Num("RestSeconds", s => s.RestSeconds, (s, v) => s.RestSeconds = v, 5, 600),
+            Num("PreNotifySeconds", s => s.PreNotifySeconds, (s, v) => s.PreNotifySeconds = v, 0, 60),
+            Flag("IdleResetEnabled", s => s.IdleResetEnabled, (s, v) => s.IdleResetEnabled = v),
 
             Num("WindowX", s => s.WindowX, (s, v) => s.WindowX = v, -100000, 100000),
             Num("WindowY", s => s.WindowY, (s, v) => s.WindowY = v, -100000, 100000),

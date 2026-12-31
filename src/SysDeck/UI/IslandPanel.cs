@@ -44,7 +44,7 @@ namespace SysDeck.UI
         private const float ContentX = PadX + TabW + TabGap;
         private const float FullW = WidthLogical - PadX * 2f;
         private const float HTab = 42f;
-        private const int TabCount = 3;
+        private const int TabCount = 4;
 
         private const float TopPad = 6f;
         private const float HTitle = 18f;
@@ -86,7 +86,15 @@ namespace SysDeck.UI
         private const int HitTaskbarBase = 80;
         private const int HitPenetrateBase = 90;
         private const int HitTabBase = 100;       // 左侧 tab（100 + tab 序号）
+        private const int HitHealthBase = 110;    // 健康提醒：110 总开关 / 111 空闲重置 / 112+任务开关
+        private const int HitHealthTaskBase = 112;
+        private const int HitHealthPickBase = 140; // 任务间隔档位（140 + 任务*3 + 档位）
+        private const int HitRestPickBase = 150;   // 休息时长档位（150 + 档位）
+        private const int HitPrePickBase = 153;    // 预告倒计时档位（153 + 档位）
 
+        private static readonly int[][] HealthSteps = { new[] { 15, 20, 30 }, new[] { 30, 45, 60 }, new[] { 30, 60, 90 } };
+        private static readonly int[] RestSteps = { 30, 60, 120 };
+        private static readonly int[] PreSteps = { 5, 10, 15 };
         private static readonly int[] PctSteps = { 85, 90, 95 };
         private static readonly int[] MinSteps = { 15, 30, 60 };
         private static readonly string[] ActionLabels = { "清缓存", "内存优化", "退出" };
@@ -447,6 +455,33 @@ namespace SysDeck.UI
             return RectangleF.Empty;
         }
 
+        /// <summary>测试用：第 tab 页内容卡片底边（逻辑像素），验不压 footer。</summary>
+        internal static float LayoutContentBottom(int tab)
+        {
+            var layout = BuildLayout(DefaultChipCount, tab);
+            var bottom = 0f;
+            foreach (var card in layout.Cards) bottom = Math.Max(bottom, card.Bottom);
+            return bottom;
+        }
+
+        /// <summary>测试用：第 tab 页底部信息行顶边（逻辑像素）。</summary>
+        internal static float LayoutFooterTop(int tab)
+        {
+            var layout = BuildLayout(DefaultChipCount, tab);
+            foreach (var c in layout.Cells)
+                if (c.Kind == CellKind.Info) return c.Rect.Y;
+            return 0f;
+        }
+
+        /// <summary>测试用：健康提醒任务间隔档位格（task 0护眼/1久坐/2喝水）。</summary>
+        internal static RectangleF HealthPickRect(int task, int index)
+        {
+            var layout = BuildLayout(DefaultChipCount, 3);
+            foreach (var c in layout.Cells)
+                if (c.Kind == CellKind.Pick && c.Hit == HitHealthPickBase + task * 3 + index) return c.Rect;
+            return RectangleF.Empty;
+        }
+
         /// <summary>内容区右边界（逻辑像素），自检拿来验"格子没出界"。</summary>
         internal const float ContentRight = ContentX + ContentW;
 
@@ -499,7 +534,7 @@ namespace SysDeck.UI
             y += HAction + 8f;
 
             // ---- 左侧 tab 栏（名称 + 摘要小字在绘制时现算） ----
-            var tabNames = new[] { "常驻显示", "自动清理", "鼠标穿透" };
+            var tabNames = new[] { "常驻显示", "自动清理", "鼠标穿透", "健康提醒" };
             for (var i = 0; i < TabCount; i++)
             {
                 cells.Add(new Cell
@@ -756,6 +791,104 @@ namespace SysDeck.UI
 
             }
 
+            // ---- 卡片 6：健康提醒（tab 3） ----
+            if (tab == 3)
+            {
+            cardTop = y;
+            y += CardPad;
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Switch,
+                Rect = new RectangleF(ContentX + CardPad, y, innerW, HRow),
+                Hit = HitHealthBase,
+                Index = -2,
+                Label = "健康提醒"
+            });
+            y += HRow + InGap;
+
+            // 三行任务：左开关（标签+小开关），右三档间隔
+            var taskNames = new[] { "护眼", "久坐", "喝水" };
+            var swW = 110f;
+            var pickAreaX = ContentX + CardPad + swW + CellGap;
+            var hpickW = (innerW - swW - CellGap * 3f) / 3f;
+            for (var t = 0; t < 3; t++)
+            {
+                cells.Add(new Cell
+                {
+                    Kind = CellKind.Switch,
+                    Rect = new RectangleF(ContentX + CardPad, y, swW, HRow),
+                    Hit = HitHealthTaskBase + t,
+                    Index = 10 + t,
+                    Label = taskNames[t]
+                });
+                for (var j = 0; j < 3; j++)
+                {
+                    cells.Add(new Cell
+                    {
+                        Kind = CellKind.Pick,
+                        Rect = new RectangleF(pickAreaX + j * (hpickW + CellGap), y + 1f, hpickW, HChip),
+                        Hit = HitHealthPickBase + t * 3 + j,
+                        Index = j,
+                        Group = t,
+                        Text = $"{HealthSteps[t][j]}分"
+                    });
+                }
+                y += HRow + InGap;
+            }
+
+            // 休息时长档位（与任务档位同列对齐）
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Section,
+                Rect = new RectangleF(ContentX + CardPad, y, swW, HRow),
+                Text = "休息时长"
+            });
+            for (var j = 0; j < 3; j++)
+            {
+                cells.Add(new Cell
+                {
+                    Kind = CellKind.Pick,
+                    Rect = new RectangleF(pickAreaX + j * (hpickW + CellGap), y + 1f, hpickW, HChip),
+                    Hit = HitRestPickBase + j,
+                    Index = j,
+                    Text = $"{RestSteps[j]}秒"
+                });
+            }
+            y += HRow + InGap;
+
+            // 预告倒计时档位：到期前几秒右下角气泡
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Section,
+                Rect = new RectangleF(ContentX + CardPad, y, swW, HRow),
+                Text = "预告倒计时"
+            });
+            for (var j = 0; j < 3; j++)
+            {
+                cells.Add(new Cell
+                {
+                    Kind = CellKind.Pick,
+                    Rect = new RectangleF(pickAreaX + j * (hpickW + CellGap), y + 1f, hpickW, HChip),
+                    Hit = HitPrePickBase + j,
+                    Index = j,
+                    Text = $"{PreSteps[j]}秒"
+                });
+            }
+            y += HRow + InGap;
+
+            cells.Add(new Cell
+            {
+                Kind = CellKind.Switch,
+                Rect = new RectangleF(ContentX + CardPad, y, innerW, HRow),
+                Hit = HitHealthBase + 1,
+                Index = 13,
+                Label = "离开回来自动重置计时"
+            });
+            y += HRow + CardPad;
+            layout.Cards.Add(new RectangleF(ContentX, cardTop, ContentW, y - cardTop));
+
+            }
+
             // ---- 底部信息 + 版本号 ----
             // 窗口高度定死按常驻显示 tab（内容最多的一页），切 tab 不变高矮
             if (tab != 0) y = BuildLayout(chipCount, 0).Height - (HInfo + HVersion + 10f);
@@ -1000,7 +1133,8 @@ namespace SysDeck.UI
                 1 => _main.Settings.AutoCleanEnabled
                     ? $"{_main.Settings.AutoCleanPercent}%·{_main.Settings.AutoCleanIntervalMin}分"
                     : "已关",
-                _ => AppSettings.PenetrateName(AppSettings.PenetrateClamp(_main.Settings.PenetrateMode))
+                2 => AppSettings.PenetrateName(AppSettings.PenetrateClamp(_main.Settings.PenetrateMode)),
+                _ => _main.Health.Summary()
             };
             var subRect = new RectangleF(cell.Rect.X + 10f, cell.Rect.Y + 22f, cell.Rect.Width - 16f, 14f);
             TextOut(g, sub, _fHint, pal.TextFaint, subRect, ContentAlignment.MiddleLeft);
@@ -1335,6 +1469,11 @@ namespace SysDeck.UI
             0 => _main.IsTopMost,
             1 => AutoStart.IsEnabled(),
             2 => _main.IsBallMode,       // 只有真收成了托盘球才算"在托盘里"
+            -2 => _main.Settings.HealthEnabled,
+            10 => _main.Settings.EyeEnabled,
+            11 => _main.Settings.SitEnabled,
+            12 => _main.Settings.WaterEnabled,
+            13 => _main.Settings.IdleResetEnabled,
             _ => _main.Settings.AutoCleanEnabled
         };
 
@@ -1363,8 +1502,11 @@ namespace SysDeck.UI
         private void DrawPick(Graphics g, Cell cell, Palette pal)
         {
             var st = _main.Settings;
-            var selected = cell.Hit >= HitAutoMinBase
-                ? st.AutoCleanIntervalMin == MinSteps[cell.Index]
+            var selected =
+                cell.Hit >= HitPrePickBase ? st.PreNotifySeconds == PreSteps[cell.Index]
+                : cell.Hit >= HitRestPickBase ? st.RestSeconds == RestSteps[cell.Index]
+                : cell.Hit >= HitHealthPickBase ? HealthMinutesOf(cell.Group) == HealthSteps[cell.Group][cell.Index]
+                : cell.Hit >= HitAutoMinBase ? st.AutoCleanIntervalMin == MinSteps[cell.Index]
                 : st.AutoCleanPercent == PctSteps[cell.Index];
             var lit = _hover == cell.Hit;
 
@@ -1372,6 +1514,13 @@ namespace SysDeck.UI
             TextOut(g, cell.Text, _fChip, selected ? pal.AccentText : pal.ChipText,
                 cell.Rect, ContentAlignment.MiddleCenter);
         }
+
+        private int HealthMinutesOf(int task) => task switch
+        {
+            0 => _main.Settings.EyeMinutes,
+            1 => _main.Settings.SitMinutes,
+            _ => _main.Settings.WaterMinutes
+        };
 
         /// <summary>横向滑条：低透明度在左。右侧跟一个百分比，拖的时候不用猜。</summary>
         /// <summary>
@@ -1887,6 +2036,40 @@ namespace SysDeck.UI
             {
                 var st = _main.Settings;
                 st.AutoCleanIntervalMin = MinSteps[hit - HitAutoMinBase];
+                st.Save();
+                Redraw();
+                return;
+            }
+
+            // 健康提醒：总开关 / 空闲重置 / 任务开关 / 间隔档位 / 休息时长
+            if (hit == HitHealthBase || hit == HitHealthBase + 1
+                || (hit >= HitHealthTaskBase && hit < HitHealthTaskBase + 3)
+                || (hit >= HitHealthPickBase && hit < HitHealthPickBase + 9)
+                || (hit >= HitRestPickBase && hit < HitRestPickBase + 3)
+                || (hit >= HitPrePickBase && hit < HitPrePickBase + 3))
+            {
+                var st = _main.Settings;
+                if (hit == HitHealthBase) { st.HealthEnabled = !st.HealthEnabled; _main.Health.ResetAll(); }
+                else if (hit == HitHealthBase + 1) st.IdleResetEnabled = !st.IdleResetEnabled;
+                else if (hit >= HitPrePickBase) st.PreNotifySeconds = PreSteps[hit - HitPrePickBase];
+                else if (hit >= HitRestPickBase) st.RestSeconds = RestSteps[hit - HitRestPickBase];
+                else if (hit >= HitHealthPickBase)
+                {
+                    var task = (hit - HitHealthPickBase) / 3;
+                    var minutes = HealthSteps[task][(hit - HitHealthPickBase) % 3];
+                    if (task == 0) st.EyeMinutes = minutes;
+                    else if (task == 1) st.SitMinutes = minutes;
+                    else st.WaterMinutes = minutes;
+                    _main.Health.ResetTask(task);
+                }
+                else
+                {
+                    var task = hit - HitHealthTaskBase;
+                    if (task == 0) st.EyeEnabled = !st.EyeEnabled;
+                    else if (task == 1) st.SitEnabled = !st.SitEnabled;
+                    else st.WaterEnabled = !st.WaterEnabled;
+                    _main.Health.ResetTask(task);
+                }
                 st.Save();
                 Redraw();
                 return;
