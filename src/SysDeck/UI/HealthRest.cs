@@ -369,6 +369,7 @@ namespace SysDeck.UI
         private readonly System.Windows.Forms.Timer _timer;
         private readonly long _start;
         private bool _ended;
+        private bool _endRequested;
 
         internal RestSession(HealthEngine engine, List<int> included, int restSeconds)
         {
@@ -437,6 +438,23 @@ namespace SysDeck.UI
             }
         }
 
+        /// <summary>按钮/Esc 入口：延迟一拍再关窗，避免在 Click 事件里
+        /// Close+Dispose 自己所在的窗体（偶发崩溃嫌疑点）。</summary>
+        internal void RequestEnd(RestEndReason reason)
+        {
+            if (_ended || _endRequested) return;
+            _endRequested = true;
+            foreach (var form in _forms)
+            {
+                if (!form.IsDisposed && form.IsHandleCreated)
+                {
+                    form.BeginInvoke((Action)(() => End(reason)));
+                    return;
+                }
+            }
+            End(reason);
+        }
+
         internal void End(RestEndReason reason)
         {
             if (_ended) return;
@@ -492,9 +510,9 @@ namespace SysDeck.UI
             SetBounds(bounds.X, bounds.Y, bounds.Width, bounds.Height);
 
             var btnSnooze = MakeButton("推迟");
-            btnSnooze.Click += (_, _) => _session.End(RestEndReason.Snoozed);
+            btnSnooze.Click += (_, _) => _session.RequestEnd(RestEndReason.Snoozed);
             var btnSkip = MakeButton("跳过本次");
-            btnSkip.Click += (_, _) => _session.End(RestEndReason.Skipped);
+            btnSkip.Click += (_, _) => _session.RequestEnd(RestEndReason.Skipped);
             Controls.Add(btnSnooze);
             Controls.Add(btnSkip);
             LayoutButtons(btnSnooze, btnSkip);
@@ -522,7 +540,7 @@ namespace SysDeck.UI
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
-            if (e.KeyCode == Keys.Escape) _session.End(RestEndReason.Skipped);
+            if (e.KeyCode == Keys.Escape) _session.RequestEnd(RestEndReason.Skipped);
             base.OnKeyDown(e);
         }
 
