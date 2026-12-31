@@ -373,7 +373,7 @@ namespace SysDeck.UI{
              _tray.BalloonTipTitle = title;
              _tray.BalloonTipText = text;
              _tray.BalloonTipIcon = ToolTipIcon.Info;
-             _tray.ShowBalloonTip(5000);
+             _tray.ShowBalloonTip(Math.Max(5000, Settings.PreNotifySeconds * 1000));
          }
 
          private void OnSessionSwitch(object sender, Microsoft.Win32.SessionSwitchEventArgs e) {
@@ -1520,7 +1520,8 @@ namespace SysDeck.UI{
          public System.Threading.Tasks.Task SilentOptimizeAsync() {
              return System.Threading.Tasks.Task.Run(() => {
                  try {
-                     MemoryOptimizer.DeepBoost();   // 小火箭是深度加速：全机工作集+系统缓存 
+                     Core.Diag.Write($"[boost] 小火箭 InGame={_game.InGame} 口径={(_game.InGame ? "轻" : "重")}");
+                     MemoryOptimizer.DeepBoost(_game.InGame);   // 小火箭深度加速；游戏模式只走轻口径，不影响游戏 
                 } catch {
                      // 一键加速是静默的：失败也不弹窗，下一次采样照常刷新数值                
                     

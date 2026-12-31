@@ -227,12 +227,22 @@ namespace SysDeck.Core
         /// 内存优化页勾系统缓存不该连带修剪没勾选的进程，
         /// 后台自动清理走 AutoClean（Mem Reduct 默认口径）。
         /// </summary>
-        public static void DeepBoost()
+        /// <param name="light">游戏模式：只走轻口径（同 AutoClean 范围），
+        /// 不清完整待机、不 flush 修改页，免得游戏里卡一下。非游戏保持重口径。</param>
+        public static void DeepBoost(bool light = false)
         {
             if (DryRun) { System.Threading.Thread.Sleep(300); return; }
             PreparePrivileges();
             PurgeAllWorkingSets();
-            PurgeSystemCaches(true, true, true);
+            if (light)
+            {
+                PurgeSystemCaches(false, false, true);
+                Purge(MemoryPurgeLowPriorityStandbyList);
+            }
+            else
+            {
+                PurgeSystemCaches(true, true, true);
+            }
             PurgeRegistryCache();
         }
 
