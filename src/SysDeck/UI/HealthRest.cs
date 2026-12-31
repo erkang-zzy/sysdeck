@@ -128,6 +128,17 @@ namespace SysDeck.UI
             return $"{Names[best]} {minutes}分";
         }
 
+        /// <summary>设置页任务名后的小字倒计时：mm:ss 精确到秒。</summary>
+        internal string RemainingText(int i)
+        {
+            if (!Settings.HealthEnabled || !TaskEnabled(i)) return "";
+            if (_paused) return "已暂停";
+            var remain = TaskMinutes(i) * 60.0 - (_anchorsReady ? SecondsBetween(_anchor[i], Now()) : 0);
+            if (remain <= 0) return "00:00";
+            var total = (int)Math.Ceiling(remain);
+            return $"{total / 60:00}:{total % 60:00}";
+        }
+
         /// <summary>采样 tick 末尾调用。自包 try/catch：健康逻辑抛了不能带崩监控主链路
         /// （Probe.Run 不吞异常）。</summary>
         internal void Tick()

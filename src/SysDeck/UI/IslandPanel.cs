@@ -808,7 +808,7 @@ namespace SysDeck.UI
 
             // 三行任务：左开关（标签+小开关），右三档间隔
             var taskNames = new[] { "护眼", "久坐", "喝水" };
-            var swW = 110f;
+            var swW = 126f;   // 任务名+mm:ss 倒计时+开关，110 会把秒挤成省略号
             var pickAreaX = ContentX + CardPad + swW + CellGap;
             var hpickW = (innerW - swW - CellGap * 3f) / 3f;
             for (var t = 0; t < 3; t++)
@@ -1458,6 +1458,20 @@ namespace SysDeck.UI
             var on = SwitchState(cell.Index);
             TextOut(g, cell.Label, _fChip, on ? pal.TextStrong : pal.TextBody,
                 new RectangleF(rect.X + 2f, rect.Y, rect.Width - 44f, rect.Height), ContentAlignment.MiddleLeft);
+
+            // 健康任务名后小字倒计时（Index 10/11/12 = 护眼/久坐/喝水）
+            if (cell.Index >= 10 && cell.Index <= 12)
+            {
+                var cd = _main.Health.RemainingText(cell.Index - 10);
+                if (cd.Length > 0)
+                {
+                    var labelW = g.MeasureString(cell.Label, _fChip).Width;
+                    var cdX = rect.X + 2f + labelW + 3f;
+                    TextOut(g, cd, _fHint, pal.TextFaint,
+                        new RectangleF(cdX, rect.Y + 1f, rect.Right - 38f - cdX, rect.Height),
+                        ContentAlignment.MiddleLeft);
+                }
+            }
 
             const float swW = 34f, swH = 18f;
             var sw = new RectangleF(rect.Right - swW - 2f, rect.Y + (rect.Height - swH) / 2f, swW, swH);
