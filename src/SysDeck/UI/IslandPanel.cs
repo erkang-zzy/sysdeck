@@ -35,9 +35,16 @@ namespace SysDeck.UI
     public sealed class IslandPanel : GlassForm
     {
         // ---------- 尺寸体系（逻辑像素） ----------
-        private const float WidthLogical = 352f;
+        // 左侧 tab 栏 + 右侧内容区：右侧保持原设置页 352 宽不变，总宽 = 352 + tab 栏
+        private const float TabW = 100f;
+        private const float TabGap = 10f;
+        private const float WidthLogical = 352f + TabW + TabGap;
         private const float PadX = 14f;
-        private const float ContentW = WidthLogical - PadX * 2f;
+        private const float ContentW = 352f - PadX * 2f;
+        private const float ContentX = PadX + TabW + TabGap;
+        private const float FullW = WidthLogical - PadX * 2f;
+        private const float HTab = 42f;
+        private const int TabCount = 3;
 
         private const float TopPad = 6f;
         private const float HTitle = 18f;
@@ -78,6 +85,7 @@ namespace SysDeck.UI
         private const int HitAutoMinBase = 70;
         private const int HitTaskbarBase = 80;
         private const int HitPenetrateBase = 90;
+        private const int HitTabBase = 100;       // 左侧 tab（100 + tab 序号）
 
         private static readonly int[] PctSteps = { 85, 90, 95 };
         private static readonly int[] MinSteps = { 15, 30, 60 };
@@ -105,7 +113,8 @@ namespace SysDeck.UI
             Slider,     // 横向滑条（底板透明度）
             Info,       // 底部状态
             Version,    // 版本号
-            Close       // 右上角收起
+            Close,      // 右上角收起
+            Tab         // 左侧 tab 项（名称 + 当前值小字）
         }
 
         /// <summary>分段格子的分组：同一行里的序号要能分清是哪一排。</summary>
@@ -138,6 +147,11 @@ namespace SysDeck.UI
         private readonly List<Chip> _chips = new();
         private readonly List<string> _menuKeys = new();
         private PanelLayout _layout = new();
+
+        // 面板每次打开都是新建实例，上次停留的 tab 只能记静态字段
+        private static int s_tab;
+        private int _tab;
+        private float _scale = 1f;
 
         private readonly Font _fTitle = new("Noto Sans SC Medium", 8.8f, FontStyle.Bold);
         private readonly Font _fSection = new("Noto Sans SC Medium", 8.2f);
@@ -174,10 +188,11 @@ namespace SysDeck.UI
         [DllImport("user32.dll")]
         private static extern short GetAsyncKeyState(int vk);
 
+
         private bool _lastLeftDown;
 
         /// <summary>设计尺寸（物理像素）；首次显示时 WinForms 可能再放大一次，外面用它拉回来。</summary>
-        public Size DesignSize { get; }
+        public Size DesignSize { get; private set; }
 
         public IslandPanel(MainForm main)
         {
@@ -190,11 +205,14 @@ namespace SysDeck.UI
             Text = "系统状态";
 
             BuildChips();
+            CpuRapl.WarmUp();   // CPU 功耗计数器后台预探，免得首次点下拉卡 UI
 
             var s = main.ScaleFactor <= 0 ? 1f : main.ScaleFactor;
+            _scale = s;
+            _tab = Math.Max(0, Math.Min(TabCount - 1, s_tab));
             DesignSize = new Size(
                 (int)Math.Round(WidthLogical * s),
-                (int)Math.Round(HeightLogical * s));
+                (int)Math.Round(BuildLayout(_chips.Count, _tab).Height * s));
             ClientSize = DesignSize;
             Relayout();
 
@@ -334,14 +352,14 @@ namespace SysDeck.UI
         // ---------- 布局 ----------
 
         /// <summary>逻辑高度：由布局推出来，加行会自动变高（自检按这个值反推 DPI 缩放）。</summary>
-        private static readonly float HeightLogical = BuildLayout(DefaultChipCount).Height;
+        private static readonly float HeightLogical = BuildLayout(DefaultChipCount, 0).Height;
 
         /// <summary>尺寸变了或者 chip 数量变了：重排一次，热区和绘制共用结果。</summary>
         internal void Relayout()
         {
             // 重排后锚点那一格可能已经不在原位置，菜单跟着作废，别留一个指向旧坐标的下拉
             if (_subMenuAnchor != HitNone) CloseSubMenu();
-            _layout = BuildLayout(_chips.Count);
+            _layout = BuildLayout(_chips.Count, _tab);
             _sliderCell = null;
             foreach (var c in _layout.Cells)
                 if (c.Kind == CellKind.Slider) { _sliderCell = c; break; }
@@ -349,16 +367,39 @@ namespace SysDeck.UI
 
         private Cell? _sliderCell;   // 滑条格缓存：DrawSliderLive 每帧画，别每帧遍历找
 
+        /// <summary>切 tab：走 Relayout 既有路径（顺带关子菜单），高度自适应，
+        /// 上边不动、向下长，越出工作区底边才整体上移。静态层必须显式失效：
+        /// 两 tab 高度相同时位图尺寸不变，EnsureContent 不会自己重建。</summary>
+        internal void SetTab(int tab)
+        {
+            tab = Math.Max(0, Math.Min(TabCount - 1, tab));
+            if (tab == _tab && IsHandleCreated) return;
+            _tab = tab;
+            s_tab = tab;
+            Relayout();
+            var h = (int)Math.Round(_layout.Height * _scale);
+            DesignSize = new Size(DesignSize.Width, h);
+            if (IsHandleCreated)
+            {
+                var area = Screen.FromControl(this).WorkingArea;
+                var top = Top;
+                if (top + h > area.Bottom - 4) top = Math.Max(area.Top + 4, area.Bottom - 4 - h);
+                Bounds = new Rectangle(Left, top, DesignSize.Width, h);
+            }
+            InvalidateContent();
+            Render();
+        }
+
         /// <summary>测试用：穿透三档里第 index 格的位置（逻辑像素）。</summary>
-        internal static RectangleF PtSegRect(int index) => SegRectOf(GroupPenetrate, index);
+        internal static RectangleF PtSegRect(int index) => SegRectOf(GroupPenetrate, index, 2);
 
         /// <summary>测试用：任务栏四档里第 index 格的位置（逻辑像素）。</summary>
-        internal static RectangleF TbSegRect(int index) => SegRectOf(GroupTaskbar, index);
+        internal static RectangleF TbSegRect(int index) => SegRectOf(GroupTaskbar, index, 0);
 
         /// <summary>测试用：常规卡里第 index 个开关行（0 置顶 / 1 自启 / 2 托盘 / 3 检查更新）。</summary>
         internal static RectangleF SettingCellRect(int index)
         {
-            var layout = BuildLayout(DefaultChipCount);
+            var layout = BuildLayout(DefaultChipCount, 0);
             foreach (var c in layout.Cells)
                 if (c.Kind == CellKind.Switch && c.Index == index) return c.Rect;
             return RectangleF.Empty;
@@ -369,7 +410,7 @@ namespace SysDeck.UI
         {
             get
             {
-                var layout = BuildLayout(DefaultChipCount);
+                var layout = BuildLayout(DefaultChipCount, 1);
                 foreach (var c in layout.Cells)
                     if (c.Kind == CellKind.Switch && c.Index == -1) return c.Rect;
                 return RectangleF.Empty;
@@ -400,18 +441,18 @@ namespace SysDeck.UI
 
         private static RectangleF PickRectOf(int hitBase, int index)
         {
-            var layout = BuildLayout(DefaultChipCount);
+            var layout = BuildLayout(DefaultChipCount, 1);
             foreach (var c in layout.Cells)
                 if (c.Kind == CellKind.Pick && c.Hit == hitBase + index) return c.Rect;
             return RectangleF.Empty;
         }
 
         /// <summary>内容区右边界（逻辑像素），自检拿来验"格子没出界"。</summary>
-        internal const float ContentRight = WidthLogical - PadX;
+        internal const float ContentRight = ContentX + ContentW;
 
-        private static RectangleF SegRectOf(int group, int index)
+        private static RectangleF SegRectOf(int group, int index, int tab)
         {
-            var layout = BuildLayout(DefaultChipCount);
+            var layout = BuildLayout(DefaultChipCount, tab);
             foreach (var c in layout.Cells)
                 if (c.Kind == CellKind.Seg && c.Group == group && c.Index == index) return c.Rect;
             return RectangleF.Empty;
@@ -421,7 +462,7 @@ namespace SysDeck.UI
         /// 唯一的一份布局：从上往下按行高累加，卡片范围顺手记下来。
         /// 纯函数——只跟 chip 数量有关，谁画谁点都读这一个结果。
         /// </summary>
-        private static PanelLayout BuildLayout(int chipCount)
+        private static PanelLayout BuildLayout(int chipCount, int tab)
         {
             var layout = new PanelLayout();
             var cells = layout.Cells;
@@ -431,19 +472,19 @@ namespace SysDeck.UI
             cells.Add(new Cell
             {
                 Kind = CellKind.Section,
-                Rect = new RectangleF(PadX, y, ContentW - 40f, HTitle),
+                Rect = new RectangleF(PadX, y, FullW - 40f, HTitle),
                 Text = "系统状态"
             });
             cells.Add(new Cell
             {
                 Kind = CellKind.Close,
-                Rect = new RectangleF(PadX + ContentW - 26f, y + 1f, 26f, HTitle - 2f),
+                Rect = new RectangleF(PadX + FullW - 26f, y + 1f, 26f, HTitle - 2f),
                 Hit = HitClose
             });
             y += HTitle + 6f;
 
             // ---- 三个主操作 ----
-            var actionW = (ContentW - ActionGap * (ActionCount - 1)) / ActionCount;
+            var actionW = (FullW - ActionGap * (ActionCount - 1)) / ActionCount;
             for (var i = 0; i < ActionCount; i++)
             {
                 cells.Add(new Cell
@@ -457,18 +498,36 @@ namespace SysDeck.UI
             }
             y += HAction + 8f;
 
-            // ---- 卡片 1：常驻显示 ----
-            var cardTop = y;
+            // ---- 左侧 tab 栏（名称 + 摘要小字在绘制时现算） ----
+            var tabNames = new[] { "常驻显示", "自动清理", "鼠标穿透" };
+            for (var i = 0; i < TabCount; i++)
+            {
+                cells.Add(new Cell
+                {
+                    Kind = CellKind.Tab,
+                    Rect = new RectangleF(PadX, y + i * (HTab + 4f), TabW, HTab),
+                    Hit = HitTabBase + i,
+                    Index = i,
+                    Text = tabNames[i]
+                });
+            }
+            var cardTop = 0f;
+            var tabBottom = y + TabCount * HTab + (TabCount - 1) * 4f;
+            var innerW = ContentW - CardPad * 2f;
+
+            // ---- 卡片 1：常驻显示（tab 0，含常规 + 外观） ----
+            if (tab == 0)
+            {
+            cardTop = y;
             y += CardPad;
             cells.Add(new Cell
             {
                 Kind = CellKind.Section,
-                Rect = new RectangleF(PadX + CardPad, y, ContentW - CardPad * 2f, HSection),
+                Rect = new RectangleF(ContentX + CardPad, y, ContentW - CardPad * 2f, HSection),
                 Text = "常驻显示"
             });
             y += HSection + InGap;
 
-            var innerW = ContentW - CardPad * 2f;
             var chipW = (innerW - CellGap * (ChipCols - 1)) / ChipCols;
             var rows = Math.Max(1, (chipCount + ChipCols - 1) / ChipCols);
             for (var i = 0; i < chipCount; i++)
@@ -479,7 +538,7 @@ namespace SysDeck.UI
                 {
                     Kind = CellKind.Chip,
                     Rect = new RectangleF(
-                        PadX + CardPad + col * (chipW + CellGap),
+                        ContentX + CardPad + col * (chipW + CellGap),
                         y + row * (HChip + CellGap),
                         chipW, HChip),
                     Hit = HitChipBase + i,
@@ -487,7 +546,7 @@ namespace SysDeck.UI
                 });
             }
             y += rows * (HChip + CellGap) - CellGap + CardPad;
-            layout.Cards.Add(new RectangleF(PadX, cardTop, ContentW, y - cardTop));
+            layout.Cards.Add(new RectangleF(ContentX, cardTop, ContentW, y - cardTop));
 
             // ---- 卡片 2：常规（两行两列） ----
             y += CardGap;
@@ -496,7 +555,7 @@ namespace SysDeck.UI
             cells.Add(new Cell
             {
                 Kind = CellKind.Section,
-                Rect = new RectangleF(PadX + CardPad, y, innerW, HSection),
+                Rect = new RectangleF(ContentX + CardPad, y, innerW, HSection),
                 Text = "常规"
             });
             y += HSection + InGap;
@@ -517,7 +576,7 @@ namespace SysDeck.UI
                 {
                     Kind = CellKind.Switch,
                     Rect = new RectangleF(
-                        PadX + CardPad + col * (halfW + CellGap),
+                        ContentX + CardPad + col * (halfW + CellGap),
                         y + row * (HRow + InGap),
                         halfW, HRow),
                     Hit = switches[i].Hit,
@@ -526,16 +585,19 @@ namespace SysDeck.UI
                 });
             }
             y += 2 * HRow + InGap + CardPad;
-            layout.Cards.Add(new RectangleF(PadX, cardTop, ContentW, y - cardTop));
+            layout.Cards.Add(new RectangleF(ContentX, cardTop, ContentW, y - cardTop));
 
-            // ---- 卡片 3：自动清理（开关 + 摘要一行，阈值间隔一行） ----
-            y += CardGap;
+            }
+
+            // ---- 卡片 3：自动清理（tab 1） ----
+            if (tab == 1)
+            {
             cardTop = y;
             y += CardPad;
             cells.Add(new Cell
             {
                 Kind = CellKind.Switch,
-                Rect = new RectangleF(PadX + CardPad, y, innerW, HRow),
+                Rect = new RectangleF(ContentX + CardPad, y, innerW, HRow),
                 Hit = HitAutoClean,
                 Index = -1,
                 Label = "内存优化自动清理"
@@ -547,7 +609,7 @@ namespace SysDeck.UI
             // 一行里两前导 + 六格，缝隙一共 8 个（前导后各 1、组内各 2、两组之间 2），
             // 之前按 5 个算，右边会顶出卡片 7px
             var pickW = (innerW - pickLead * 2f - CellGap * 8f) / 6f;
-            var px = PadX + CardPad;
+            var px = ContentX + CardPad;
             cells.Add(new Cell
             {
                 Kind = CellKind.Section,
@@ -586,16 +648,19 @@ namespace SysDeck.UI
                 });
             }
             y += HChip + CardPad;
-            layout.Cards.Add(new RectangleF(PadX, cardTop, ContentW, y - cardTop));
+            layout.Cards.Add(new RectangleF(ContentX, cardTop, ContentW, y - cardTop));
 
-            // ---- 卡片 4：鼠标穿透 ----
-            y += CardGap;
+            }
+
+            // ---- 卡片 4：鼠标穿透（tab 2） ----
+            if (tab == 2)
+            {
             cardTop = y;
             y += CardPad;
             cells.Add(new Cell
             {
                 Kind = CellKind.Section,
-                Rect = new RectangleF(PadX + CardPad, y, innerW, HSection),
+                Rect = new RectangleF(ContentX + CardPad, y, innerW, HSection),
                 Text = "鼠标穿透"
             });
             y += HSection + InGap;
@@ -606,7 +671,7 @@ namespace SysDeck.UI
                 cells.Add(new Cell
                 {
                     Kind = CellKind.Seg,
-                    Rect = new RectangleF(PadX + CardPad + i * (ptW + CellGap), y, ptW, HRow),
+                    Rect = new RectangleF(ContentX + CardPad + i * (ptW + CellGap), y, ptW, HRow),
                     Hit = HitPenetrateBase + i,
                     Index = i,
                     Group = GroupPenetrate,
@@ -614,16 +679,20 @@ namespace SysDeck.UI
                 });
             }
             y += HRow + CardPad;
-            layout.Cards.Add(new RectangleF(PadX, cardTop, ContentW, y - cardTop));
+            layout.Cards.Add(new RectangleF(ContentX, cardTop, ContentW, y - cardTop));
 
-            // ---- 卡片 5：外观（主题 / 底板透明度 / 任务栏） ----
+            }
+
+            // ---- 卡片 5：外观（tab 0） ----
+            if (tab == 0)
+            {
             y += CardGap;
             cardTop = y;
             y += CardPad;
             cells.Add(new Cell
             {
                 Kind = CellKind.Section,
-                Rect = new RectangleF(PadX + CardPad, y, innerW, HSection),
+                Rect = new RectangleF(ContentX + CardPad, y, innerW, HSection),
                 Text = "外观"
             });
             y += HSection + InGap;
@@ -632,7 +701,7 @@ namespace SysDeck.UI
             cells.Add(new Cell
             {
                 Kind = CellKind.Section,
-                Rect = new RectangleF(PadX + CardPad, y, LabelW, HRow),
+                Rect = new RectangleF(ContentX + CardPad, y, LabelW, HRow),
                 Text = "主题"
             });
             for (var i = 0; i < 3; i++)
@@ -640,7 +709,7 @@ namespace SysDeck.UI
                 cells.Add(new Cell
                 {
                     Kind = CellKind.Seg,
-                    Rect = new RectangleF(PadX + CardPad + LabelW + InGap + i * (segW + CellGap), y, segW, HRow),
+                    Rect = new RectangleF(ContentX + CardPad + LabelW + InGap + i * (segW + CellGap), y, segW, HRow),
                     Hit = HitThemeBase + i,
                     Index = i,
                     Group = GroupTheme,
@@ -652,13 +721,13 @@ namespace SysDeck.UI
             cells.Add(new Cell
             {
                 Kind = CellKind.Section,
-                Rect = new RectangleF(PadX + CardPad, y, LabelW, HChip),
+                Rect = new RectangleF(ContentX + CardPad, y, LabelW, HChip),
                 Text = "透明度"
             });
             cells.Add(new Cell
             {
                 Kind = CellKind.Slider,
-                Rect = new RectangleF(PadX + CardPad + LabelW + InGap, y, innerW - LabelW - InGap, HChip),
+                Rect = new RectangleF(ContentX + CardPad + LabelW + InGap, y, innerW - LabelW - InGap, HChip),
                 Hit = HitSlider
             });
             y += HChip + InGap;
@@ -667,7 +736,7 @@ namespace SysDeck.UI
             cells.Add(new Cell
             {
                 Kind = CellKind.Section,
-                Rect = new RectangleF(PadX + CardPad, y, LabelW, HRow),
+                Rect = new RectangleF(ContentX + CardPad, y, LabelW, HRow),
                 Text = "任务栏"
             });
             for (var i = 0; i < 4; i++)
@@ -675,7 +744,7 @@ namespace SysDeck.UI
                 cells.Add(new Cell
                 {
                     Kind = CellKind.Seg,
-                    Rect = new RectangleF(PadX + CardPad + LabelW + InGap + i * (tbW + CellGap), y, tbW, HRow),
+                    Rect = new RectangleF(ContentX + CardPad + LabelW + InGap + i * (tbW + CellGap), y, tbW, HRow),
                     Hit = HitTaskbarBase + i,
                     Index = i,
                     Group = GroupTaskbar,
@@ -683,24 +752,28 @@ namespace SysDeck.UI
                 });
             }
             y += HRow + CardPad;
-            layout.Cards.Add(new RectangleF(PadX, cardTop, ContentW, y - cardTop));
+            layout.Cards.Add(new RectangleF(ContentX, cardTop, ContentW, y - cardTop));
+
+            }
 
             // ---- 底部信息 + 版本号 ----
-            y += 2f;
+            // 窗口高度定死按常驻显示 tab（内容最多的一页），切 tab 不变高矮
+            if (tab != 0) y = BuildLayout(chipCount, 0).Height - (2f + HInfo + HVersion + 10f);
+            else y = Math.Max(y, tabBottom);
             cells.Add(new Cell
             {
                 Kind = CellKind.Info,
-                Rect = new RectangleF(PadX, y, ContentW, HInfo)
+                Rect = new RectangleF(PadX, y, FullW, HInfo)
             });
             y += HInfo;
             cells.Add(new Cell
             {
                 Kind = CellKind.Version,
-                Rect = new RectangleF(PadX, y, ContentW, HVersion)
+                Rect = new RectangleF(PadX, y, FullW, HVersion)
             });
             y += HVersion + 10f;
 
-            layout.Height = y;
+            layout.Height = tab == 0 ? y : BuildLayout(chipCount, 0).Height;
             return layout;
         }
 
@@ -848,7 +921,7 @@ namespace SysDeck.UI
             foreach (var c in _layout.Cells)
                 if (c.Kind == CellKind.Seg && c.Group == GroupPenetrate && c.Hit == _hover) mode = c.Index;
 
-            var right = PadX + ContentW - CardPad;
+            var right = ContentRight - CardPad;
             TextOut(g, PtHint(mode), _fHint, pal.TextFaint,
                 new RectangleF(right - 200f, row.Rect.Y, 200f, row.Rect.Height),
                 ContentAlignment.MiddleRight);
@@ -902,12 +975,35 @@ namespace SysDeck.UI
                     case CellKind.Info:
                         DrawInfo(g, cell, pal, data);
                         break;
+                    case CellKind.Tab:
+                        DrawTab(g, cell, pal);
+                        break;
                     case CellKind.Version:
                         TextOut(g, "v" + Updater.VersionText, _fVersion, pal.TextFaint,
                             cell.Rect, ContentAlignment.MiddleCenter);
                         break;
                 }
             }
+        }
+
+        /// <summary>左侧 tab 项：选中态浮雕小卡，未选中只留文字；摘要小字现算。</summary>
+        private void DrawTab(Graphics g, Cell cell, Palette pal)
+        {
+            var selected = cell.Index == _tab;
+            if (selected) DrawEmboss(g, cell.Rect, 9f, pal, lit: true);
+            var nameRect = new RectangleF(cell.Rect.X + 10f, cell.Rect.Y + 5f, cell.Rect.Width - 16f, 16f);
+            TextOut(g, cell.Text, selected ? _fSection : _fRow,
+                selected ? pal.TextStrong : pal.TextBody, nameRect, ContentAlignment.MiddleLeft);
+            var sub = cell.Index switch
+            {
+                0 => $"{_chips.FindAll(c => c.Get()).Count} 项",
+                1 => _main.Settings.AutoCleanEnabled
+                    ? $"{_main.Settings.AutoCleanPercent}%·{_main.Settings.AutoCleanIntervalMin}分"
+                    : "已关",
+                _ => AppSettings.PenetrateName(AppSettings.PenetrateClamp(_main.Settings.PenetrateMode))
+            };
+            var subRect = new RectangleF(cell.Rect.X + 10f, cell.Rect.Y + 22f, cell.Rect.Width - 16f, 14f);
+            TextOut(g, sub, _fHint, pal.TextFaint, subRect, ContentAlignment.MiddleLeft);
         }
 
         /// <summary>卡片标题 / 行首标签。右侧那句小字按当前状态现算，不占布局。</summary>
@@ -928,7 +1024,7 @@ namespace SysDeck.UI
             if (sub.Length == 0) return;
 
             // 标题只占左半边时，小字就贴在整行右端；挤压到标签列也不重叠
-            var right = PadX + ContentW - CardPad;
+            var right = ContentRight - CardPad;
             TextOut(g, sub, _fHint, pal.TextFaint,
                 new RectangleF(right - 200f, cell.Rect.Y, 200f, cell.Rect.Height),
                 ContentAlignment.MiddleRight);
@@ -1078,7 +1174,7 @@ namespace SysDeck.UI
             if (x + w > ContentRight) x = ContentRight - w;
 
             var y = anchor.Rect.Bottom + 5f;
-            if (y + h > HeightLogical - 10f) y = anchor.Rect.Top - 5f - h;
+            if (y + h > _layout.Height - 10f) y = anchor.Rect.Top - 5f - h;
 
             return new RectangleF(x, y, w, h);
         }
@@ -1698,6 +1794,7 @@ namespace SysDeck.UI
         private void HandleClick(int hit)
         {
             if (hit == HitClose) { ClosePanel(); return; }
+            if (hit >= HitTabBase && hit < HitTabBase + TabCount) { SetTab(hit - HitTabBase); return; }
 
             // 菜单开着：点里面对应项就勾掉/加上，点外面这一下就算"收起来"，不顺手触发底下的开关
             if (_subMenuAnchor != HitNone)

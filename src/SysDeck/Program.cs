@@ -1071,7 +1071,7 @@ namespace SysDeck
             }
 
             var log = new System.Text.StringBuilder();
-            var s = panel.ClientSize.Width / 352f;   // 352 = 面板逻辑宽
+            var s = panel.ClientSize.Width / 462f;   // 462 = 面板逻辑宽（352 内容 + 100 tab 栏 + 10 间距）
             log.AppendLine($"面板 {panel.Bounds}  设计 {panel.DesignSize}  缩放 {s}");
 
             var t = typeof(UI.IslandPanel);
@@ -1209,7 +1209,7 @@ namespace SysDeck
                 return;
             }
 
-            var s = panel.ClientSize.Width / 352f;
+            var s = panel.ClientSize.Width / 462f;
             var segRect = typeof(UI.IslandPanel).GetMethod("TbSegRect",
                 System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
             var hitTest = typeof(UI.IslandPanel).GetMethod("HitTest",
@@ -1314,7 +1314,7 @@ namespace SysDeck
             var panel = FindFormOfType<UI.IslandPanel>();
             if (panel == null) { log.AppendLine("面板没开出来"); File.WriteAllText(Path.Combine(dir, "tbtest.log"), log.ToString()); return; }
 
-            var s = panel.ClientSize.Width / 352f;
+            var s = panel.ClientSize.Width / 462f;
             var segRect = typeof(UI.IslandPanel).GetMethod("TbSegRect",
                 System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
             var seg = (RectangleF)segRect!.Invoke(null, new object[] { 1 })!;   // 1 = 全透明
@@ -3464,7 +3464,11 @@ namespace SysDeck
                         : heightField.IsLiteral
                             ? (float)heightField.GetRawConstantValue()!
                             : (float)heightField.GetValue(null)!;
-                    var scale = heightLogical > 0 ? ptSeg.ClientSize.Height / heightLogical : 1f;
+                    // tab 化后穿透格子不在默认 tab 上：先切到穿透 tab 再点；
+                    // 缩放比改按宽度反推（高度随 tab 变，HeightLogical 只对应默认 tab）
+                    typeof(UI.IslandPanel).GetMethod("SetTab", priv | System.Reflection.BindingFlags.Instance)
+                        ?.Invoke(ptSeg, new object[] { 2 });
+                    var scale = ptSeg.ClientSize.Width / 462f;
                     var baseIdx = (int)baseField.GetRawConstantValue()!;
                     var r2 = (RectangleF)segRectMethod.Invoke(null, new object[] { 2 })!;
                     var clickAt = new Point((int)((r2.X + r2.Width / 2) * scale), (int)((r2.Y + r2.Height / 2) * scale));

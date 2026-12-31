@@ -31,9 +31,18 @@ namespace SysDeck.Core
         {
             get
             {
-                Probe();
+                // 首次枚举 Energy Meter 计数器集能卡几秒，绝不能在 UI 线程同步探：
+                // 没探完先按可用画（探完发现没有，下一次重绘自然灰掉）
+                if (!_probed) { WarmUp(); return true; }
                 lock (Gate) return _counters != null && _counters.Length > 0;
             }
+        }
+
+        /// <summary>后台预探：设置页打开时就喊一声，用户点下拉时多半已经探完了。</summary>
+        public static void WarmUp()
+        {
+            if (_probed) return;
+            System.Threading.Tasks.Task.Run(() => Probe());
         }
 
         /// <summary>当前包域功耗（瓦）。还没算出数时返回 -1。</summary>
