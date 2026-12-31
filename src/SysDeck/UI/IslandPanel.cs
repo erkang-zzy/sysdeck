@@ -758,7 +758,7 @@ namespace SysDeck.UI
 
             // ---- 底部信息 + 版本号 ----
             // 窗口高度定死按常驻显示 tab（内容最多的一页），切 tab 不变高矮
-            if (tab != 0) y = BuildLayout(chipCount, 0).Height - (2f + HInfo + HVersion + 10f);
+            if (tab != 0) y = BuildLayout(chipCount, 0).Height - (HInfo + HVersion + 10f);
             else y = Math.Max(y, tabBottom);
             cells.Add(new Cell
             {

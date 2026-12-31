@@ -1104,7 +1104,9 @@ namespace SysDeck
             for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
             log.AppendLine($"点置顶@{pinScreen}：{before} → {middle} → {main.TopMost}");
 
-            // 自动清理那个小开关：点一下再点回来
+            // 自动清理那个小开关：点一下再点回来（tab 化后先切到自动清理 tab）
+            t.GetMethod("SetTab", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?.Invoke(panel, new object[] { 1 });
             var autoProp = t.GetProperty("AutoSwitchRect", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
             if (autoProp != null)
             {
@@ -1120,6 +1122,9 @@ namespace SysDeck
                 for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
                 log.AppendLine($"点自动清理@{autoScreen}：{a0} → {a1} → {main.Settings.AutoCleanEnabled}");
             }
+
+            t.GetMethod("SetTab", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?.Invoke(panel, new object[] { 0 });
 
             // 放至托盘：点了应该收成球，再把球点回来
             if (live)

@@ -20,6 +20,8 @@ namespace SysDeck.Core
 
         private static readonly object Gate = new object();
         private static bool _probed;
+        private static volatile bool _probeDone;
+        private static volatile bool _available;
         private static PerformanceCounter[]? _counters;
         private static double[]? _lastPwh;
         private static long _lastTicks;
@@ -33,8 +35,8 @@ namespace SysDeck.Core
             {
                 // 首次枚举 Energy Meter 计数器集能卡几秒，绝不能在 UI 线程同步探：
                 // 没探完先按可用画（探完发现没有，下一次重绘自然灰掉）
-                if (!_probed) { WarmUp(); return true; }
-                lock (Gate) return _counters != null && _counters.Length > 0;
+                if (!_probeDone) { WarmUp(); return true; }
+                return _available;   // 快照读，不等探测锁
             }
         }
 
@@ -50,8 +52,10 @@ namespace SysDeck.Core
         {
             get
             {
-                Probe();
-                lock (Gate)
+                if (!_probeDone) { WarmUp(); return _watts; }
+                // 探测/采样持锁时不等：UI 线程拿不到锁就用上一次的值
+                if (!Monitor.TryEnter(Gate, 0)) return _watts;
+                try
                 {
                     if (_counters == null || _counters.Length == 0) return -1;
 
@@ -92,6 +96,7 @@ namespace SysDeck.Core
                     _watts = _watts < 0 ? watt : _watts * 0.55 + watt * 0.45;
                     return _watts;
                 }
+                finally { Monitor.Exit(Gate); }
             }
         }
 
@@ -128,6 +133,11 @@ namespace SysDeck.Core
                 {
                     // 计数器集不存在（老系统 / 平台不发布 RAPL）时这里抛，属于预期，不是错误
                     Diag.Write("CPU 功耗不可用：" + ex.Message);
+                }
+                finally
+                {
+                    _available = _counters != null && _counters.Length > 0;
+                    _probeDone = true;
                 }
             }
         }
