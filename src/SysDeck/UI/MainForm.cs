@@ -816,8 +816,8 @@ namespace SysDeck.UI{
          internal static string AutoCleanStatus = string.Empty;
 
          /// <summary>
-         /// 每轮采样检查一次：内存到阈值、距上次够久、当前没在跑别的加速，就静默清一遍缓存。
-         /// 只清待机列表和文件缓存，不碰进程工作集，免得在后台卡到前台。
+         /// 每轮采样检查一次：内存到阈值、距上次够久、当前没在跑别的加速，就静默清一遍。
+         /// 口径照 Mem Reduct 默认：工作集+文件缓存+低优先待机+注册表缓存，不清完整待机/修改页。
          /// </summary>
          private void TryAutoClean() {
              if (TestMode) return;
@@ -830,14 +830,17 @@ namespace SysDeck.UI{
 
              _autoCleaning = true;
              _lastAutoCleanAtMs = nowMs;
+             Core.Diag.Write($"[autoclean] 触发 ram={RamPercent}% 阈值={_settings.AutoCleanPercent}% 间隔={gap}分");
 
              System.Threading.Tasks.Task.Run(() => {
                  try {
-                     var (before, after) = MemoryOptimizer.OptimizeCachesOnly();
+                     var (before, after) = MemoryOptimizer.AutoClean();
                      var freed = after > before ? (long)(after - before) : 0L;
                      AutoCleanStatus = $"上次 {DateTime.Now:HH:mm} · 释放 {Format.Bytes(freed)}";
+                     Core.Diag.Write($"[autoclean] 完成 释放={Format.Bytes(freed)} 空闲 {Format.Bytes((long)before)} -> {Format.Bytes((long)after)}");
                  } catch {
                      AutoCleanStatus = $"上次 {DateTime.Now:HH:mm} · 清理失败";
+                     Core.Diag.Write("[autoclean] 清理失败");
                  } finally {
                      _autoCleaning = false;
                  }

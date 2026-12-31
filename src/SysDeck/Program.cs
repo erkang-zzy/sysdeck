@@ -3855,7 +3855,7 @@ namespace SysDeck
             log.Eq("自动清理默认阈值", defaults.AutoCleanPercent, 85);
             log.Eq("自动清理默认间隔（分钟）", defaults.AutoCleanIntervalMin, 30);
 
-            var cacheOnly = SysDeck.Core.MemoryOptimizer.OptimizeCachesOnly();
+            var cacheOnly = SysDeck.Core.MemoryOptimizer.AutoClean();
             log.Check("自检 DryRun 下自动清理不动手", cacheOnly.before == cacheOnly.after,
                 $"前={cacheOnly.before} 后={cacheOnly.after}");
 

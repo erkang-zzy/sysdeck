@@ -69,7 +69,7 @@ namespace SysDeck.UI
             AddButton("rescan", "重新扫描", false, 86f);
             AddButton("optimize", "一键优化", true, 100f);
 
-            StatusText = "勾选要清理的项目";
+            StatusText = MainForm.AutoCleanStatus.Length > 0 ? "自动清理" + MainForm.AutoCleanStatus : "勾选要清理的项目";
             FinishInit();
 
             Shown += async (_, _) =>

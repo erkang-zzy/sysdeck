@@ -205,23 +205,27 @@ namespace SysDeck.Core
         }
 
         /// <summary>
-        /// 阈值自动清理用：只清待机列表和文件缓存。不动任何进程工作集、也不 flush 脏页，
-        /// 避免后台自己跑的时候让前台程序卡一下或者产生磁盘写。
+        /// 阈值自动清理用，口径照 Mem Reduct 默认勾选：全机进程工作集 + 系统文件缓存 +
+        /// 低优先待机列表 + 注册表缓存。不清完整待机列表、不 flush 修改页（Mem Reduct 自动清理
+        /// 默认也排除这两项，怕短暂卡顿）。旧版只清待机+文件缓存，待机不计入占用率，清完百分比不动。
         /// </summary>
-        public static (ulong before, ulong after) OptimizeCachesOnly()
+        public static (ulong before, ulong after) AutoClean()
         {
             var before = FreeBytes();
             if (DryRun) return (before, before);
 
-            PurgeSystemCaches(true, false, true);
+            PurgeAllWorkingSets();
+            PurgeSystemCaches(false, false, true);
+            Purge(MemoryPurgeLowPriorityStandbyList);
+            PurgeRegistryCache();
             System.Threading.Thread.Sleep(400);
             return (before, FreeBytes());
         }
 
         /// <summary>
         /// 小火箭深度加速专用：全机工作集修剪 + 三项系统缓存 + 注册表缓存。
-        /// 全机修剪只允许走这里——内存优化页勾系统缓存不该连带修剪没勾选的进程，
-        /// 后台自动清理更不碰进程（OptimizeCachesOnly）。
+        /// 内存优化页勾系统缓存不该连带修剪没勾选的进程，
+        /// 后台自动清理走 AutoClean（Mem Reduct 默认口径）。
         /// </summary>
         public static void DeepBoost()
         {
