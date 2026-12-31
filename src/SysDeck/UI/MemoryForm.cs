@@ -15,8 +15,8 @@ namespace SysDeck.UI
     /// </summary>
     public sealed class MemoryForm : GlassDialog
     {
-        /// <summary>纯鼠标界面：不抢前台，点它不会把全屏游戏切出去。</summary>
-        protected override bool AllowActivation => false;
+        /// <summary>普通可激活窗口：点击拿焦点，Z 序交给 Windows，不再靠置顶硬推。</summary>
+        protected override bool AllowActivation => true;
         private const int SysStandby = 0;
         private const int SysModified = 1;
         private const int SysFileCache = 2;

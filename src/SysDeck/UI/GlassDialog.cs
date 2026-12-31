@@ -56,6 +56,9 @@ namespace SysDeck.UI
         internal static void PushModal() => System.Threading.Interlocked.Increment(ref _modalCount);
         internal static void PopModal() => System.Threading.Interlocked.Decrement(ref _modalCount);
 
+        /// <summary>唤出本页的窗口（只作多屏居中基准，不建立 Owner 关系）。每次打开时由唤出方更新。</summary>
+        internal Control? Invoker;
+
 
         protected string TitleText { get; }
         protected string StatusText { get; set; } = string.Empty;
@@ -87,7 +90,7 @@ namespace SysDeck.UI
             base.OnLoad(e);
 
             // 以宿主窗口所在屏幕为准居中，避免主窗贴边时弹窗被 CenterParent 顶到角落。
-            var screen = Owner != null ? Screen.FromControl(Owner) : Screen.FromControl(this);
+            var screen = Invoker != null ? Screen.FromControl(Invoker) : Owner != null ? Screen.FromControl(Owner) : Screen.FromControl(this);
             var area = screen.WorkingArea;
             Location = new Point(
                 area.Left + (area.Width - Width) / 2,

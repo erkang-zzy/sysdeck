@@ -11,8 +11,8 @@ namespace SysDeck.UI
     /// <summary>缓存清理：玻璃面板 + 自绘列表（勾选、扫描、清理）。</summary>
     public sealed class CacheForm : GlassDialog
     {
-        /// <summary>纯鼠标界面：不抢前台，点它不会把全屏游戏切出去。</summary>
-        protected override bool AllowActivation => false;
+        /// <summary>普通可激活窗口：点击拿焦点，Z 序交给 Windows，不再靠置顶硬推。</summary>
+        protected override bool AllowActivation => true;
         private const float HintTop = 44f;
         private const float HintLine = 14.5f;
         private const float TableTop = 100f;

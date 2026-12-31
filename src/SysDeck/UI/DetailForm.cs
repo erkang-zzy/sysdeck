@@ -13,8 +13,8 @@ namespace SysDeck.UI
     /// <summary>详情：玻璃面板，CPU/GPU/内存 90 秒走势 + 私有内存 Top10 进程。</summary>
     public sealed class DetailForm : GlassDialog
     {
-        /// <summary>纯鼠标界面：不抢前台，点它不会把全屏游戏切出去。</summary>
-        protected override bool AllowActivation => false;
+        /// <summary>普通可激活窗口：点击拿焦点，Z 序交给 Windows，不再靠置顶硬推。</summary>
+        protected override bool AllowActivation => true;
         private const int Samples = 90;
         private const int TopCount = 10;
 

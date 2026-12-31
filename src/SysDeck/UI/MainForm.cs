@@ -87,7 +87,6 @@ namespace SysDeck.UI{
          private readonly bool _startInMini;
          private string _status = string.Empty;
          private DiskUsage _disk;
-         private int _tick;
          /// <summary>传感器就绪前每 500ms 用快速读数刷一次，避免数字停在"--"。</summary>
          private System.Windows.Forms.Timer? _warmTimer;
          /// <summary>球展开成主窗后，盯着前台窗口：点到别的程序就收回球。</summary>
@@ -136,7 +135,6 @@ namespace SysDeck.UI{
             AutoScaleMode = AutoScaleMode.None;
              StartPosition = FormStartPosition.Manual;
              ShowInTaskbar = false;
-             TopMost = _settings.TopMost;
              Text = "SysDeck";
              Font = new Font("Microsoft YaHei UI", 9f);
              if (_settings.Opacity < 0.2 || _settings.Opacity > 1) _settings.Opacity = 0.94;
@@ -193,7 +191,6 @@ namespace SysDeck.UI{
                  Render();
                  // 启动就进长条：画完第一帧再把窗口挪到屏幕外，收尾时隐藏，屏幕上不会闪一下主页面                
                 if (_startInMini) Bounds = new Rectangle(-32000, -32000, Bounds.Width, Bounds.Height);
-                 EnsureOnTop();
                  EnsureBallWatch();
                  // 从球展开后点到别处能收回去                
                 _timer.Start();
@@ -372,7 +369,7 @@ namespace SysDeck.UI{
         }
          /// <summary>主窗保留可激活：右键菜单、确认框、更新提示都要拿前台。</summary>
          protected override bool AllowActivation => true;
-         public bool IsTopMost => TopMost;
+         public bool IsTopMost => _settings.MiniPinned;   // 置顶开关只管小长条图钉，主窗/二级页是普通窗
          public void SetDisplayOption(string key, bool value) {
              // 注册表是唯一事实：键找不到就当没点过，别静默改别的项
              Metrics.ByKey(key)?.Set(_settings, value);
@@ -383,36 +380,17 @@ namespace SysDeck.UI{
              
         }
          public void SetTopMost(bool value) {
-             _settings.TopMost = value;
-             _settings.MiniPinned = value;
-             // 主窗置顶和小长条置顶是同一个状态            
+             // 置顶开关只切小长条图钉：主窗与二级页是普通可激活窗，Z 序交给 Windows，
+             // 不再写 _settings.TopMost（旧键保留作遗留字段），不推任何窗口的置顶。
+            _settings.MiniPinned = value;
             _settings.MiniPinnedSet = true;
-             _settings.Save();
-             // 有子窗口也照样置顶：子窗口自己也是置顶的，主窗让出去只会被游戏盖住
-             if (_detailForm is { IsDisposed: false } d1) d1.TopMost = value;
-             if (_memoryForm is { IsDisposed: false } m1) m1.TopMost = value;
-             if (_cacheForm is { IsDisposed: false } c1) c1.TopMost = value;
-             TopMost = value;
-             EnsureOnTop();
-             // 小长条和球是独立窗口，置顶开关也要一起生效（长条只看 Settings.MiniPinned，已和这里同步）            
-            if (_mini is {
-                 IsDisposed: false 
-            }
-             mini) {
+            _settings.Save();
+            if (_mini is { IsDisposed: false } mini) {
                  mini.ApplyPinState();
                  mini.Repaint();
-                 
             }
-             if (_ball is {
-                 IsDisposed: false 
-            }
-             ball) ball.TopMost = true;
-             // 球永远钉在任务栏上            
-            if (_island is {
-                 IsDisposed: false 
-            }
-             island) island.TopMost = true;
-             
+            if (_ball is { IsDisposed: false } ball) ball.TopMost = true;
+            // 球永远钉在任务栏上
         }
          public void ShowSettingsPanel() => ToggleSettings();
          public void SetAutoStart(bool value) {
@@ -484,7 +462,9 @@ namespace SysDeck.UI{
              var form = new DetailForm(_monitor);
              _detailForm = form;
              AttachChild(form, () => _detailForm = null);
-             form.Show(this);
+             form.Invoker = this;   // 只作多屏居中基准，不建立 Owner，页面生命周期独立
+             form.Show();
+             BringChildToFront(form);   // 首次打开也要立刻到普通层最前并拿焦点，光 Show 不够
              
         }
          public void OpenMemoryDialog() {
@@ -499,7 +479,9 @@ namespace SysDeck.UI{
              var form = new MemoryForm(_settings);
              _memoryForm = form;
              AttachChild(form, () => _memoryForm = null);
-             form.Show(this);
+             form.Invoker = this;   // 只作多屏居中基准，不建立 Owner，页面生命周期独立
+             form.Show();
+             BringChildToFront(form);   // 首次打开也要立刻到普通层最前并拿焦点，光 Show 不够
              
         }
          /// <summary>调试用：拿到当前打开的内存优化窗口。</summary>
@@ -526,7 +508,9 @@ namespace SysDeck.UI{
              var form = new CacheForm();
              _cacheForm = form;
              AttachChild(form, () => _cacheForm = null);
-             form.Show(this);
+             form.Invoker = this;   // 只作多屏居中基准，不建立 Owner，页面生命周期独立
+             form.Show();
+             BringChildToFront(form);   // 首次打开也要立刻到普通层最前并拿焦点，光 Show 不够
              
         }
          private bool HasChildWindows() => (_detailForm is {
@@ -542,14 +526,11 @@ namespace SysDeck.UI{
          /// <summary>        /// 子窗口非模态化：主窗口随时可拖动；只要有子窗口，主窗口就取消置顶，避免压住子窗口。        /// </summary>
          private void AttachChild(Form form, Action clearReference) {
              _dialogOpen = true;
-             // 子窗口跟着主窗一起置顶；不再把主窗的置顶让出去（让出去就会被全屏游戏盖住）
-             form.TopMost = _settings.TopMost;
+             // 二级页是普通可激活窗、不设 Owner；这里只登记关闭回调
              form.FormClosed += (_, _) => {
                  clearReference();
                  if (HasChildWindows()) return;
                  _dialogOpen = false;
-                 TopMost = _settings.TopMost;
-                 EnsureOnTop();
                  _timer.Start();
                  Sample();
                  
@@ -777,7 +758,7 @@ namespace SysDeck.UI{
              
         }
          /// <summary>        /// 长条上的图钉：跟"窗口置顶"是同一个开关。        /// 两边状态必须一致，不然会出现"窗口钉住了长条却会自己收"这种自相矛盾的组合。        /// </summary>
-         public void ToggleMiniPin() => SetTopMost(!TopMost);
+         public void ToggleMiniPin() => SetTopMost(!_settings.MiniPinned);
          /// <summary>主页面就三块：标题、三个占比圆环、三个大按钮。高度固定，不再随勾选项变。</summary>
          private float ContentHeight() => 196f;
          private Size ExpandedSize() => new( (int)Math.Round(LogicalWidth * _scale), (int)Math.Round(ContentHeight() * _scale));
@@ -870,8 +851,8 @@ namespace SysDeck.UI{
         private void Sample() {
              Core.Probe.Run("Sample/磁盘", () => _disk = DiskInfo.SystemDrive());
              // FPS 交给 FpsTick（100ms 一次，从不暂停），这里不再重入同一个读取
-             // 桌面美化类软件（如 360 桌面）会用全屏透明层压住其它窗口，这里定期把置顶重新抬一次            
-            if (++_tick % 15 == 0) EnsureOnTop();
+             // 置顶重申在 ReinforceTopMost（800ms）里做，主窗本身不置顶            
+            
              TrimSelfIfDue();
              TryAutoClean();
              if (_monitor != null) {
@@ -1287,12 +1268,14 @@ namespace SysDeck.UI{
              base.OnMouseDoubleClick(e);
              
         }
-         /// <summary>把已经开着的子窗口提到最前，但不激活它：不抢前台，任务栏就不会跟着弹出来。</summary>
+         /// <summary>把已经开着的二级页提到普通层最前并激活拿焦点（复用同一实例，不用 TopMost）。</summary>
          private void BringChildToFront(Form? child) {
-             if (child == null || child.IsDisposed || child.Handle == IntPtr.Zero) return;
-             if (child.TopMost) Nudge(child);
-             else child.BringToFront();
-         }
+             if (child == null || child.IsDisposed) return;
+             if (child is GlassDialog page) page.Invoker = this;
+             if (!child.Visible) child.Show();
+             child.BringToFront();
+             child.Activate();   // 普通窗：靠激活抬到普通层最前并拿焦点，不用 TopMost 硬推
+        }
          /// <summary>把还在屏幕上的窗口推回 topmost 组最前：不动位置、不改尺寸、不激活。</summary>
          private static void Nudge(Form? form) {
              if (form == null || form.IsDisposed || !form.Visible || form.Handle == IntPtr.Zero) return;
@@ -1300,7 +1283,7 @@ namespace SysDeck.UI{
          }
          /// <summary>
          /// 置顶重申：全屏游戏会把自己的窗口压回最前，这里 800ms 轻推一次，
-         /// 让长条、面板、详情页始终待在 topmost 组顶部。只在长条置顶开着时跑。
+         /// 让长条、球、设置面板始终待在 topmost 组顶部。只在长条置顶开着时跑；主窗与二级页是普通窗，不参与。
          /// </summary>
          private void ReinforceTopMost() {
              if (TestMode) return;   // 自检里别插手，免得干扰点击/截图时序
@@ -1309,10 +1292,6 @@ namespace SysDeck.UI{
              if (GlassDialog.ModalOpen) return;   // 模态弹窗开着：别推 z 序盖住它
              Nudge(_mini);
              Nudge(_ball);
-             if (TopMost) Nudge(this);
-             Nudge(_detailForm);
-             Nudge(_memoryForm);
-             Nudge(_cacheForm);
              // 面板必须最后抬：它开着的时候要压在主窗上面，
              // 主窗也是 topmost 且比它晚抬一次的话，开关就全被主窗盖住、点了没反应
              Nudge(_island);
@@ -1325,7 +1304,7 @@ namespace SysDeck.UI{
          /// </summary>
          private void CheckCaptureOverlay() {
              if (TestMode) return;
-             if (!_settings.MiniPinned && !_settings.TopMost) {
+             if (!_settings.MiniPinned) {
                  _captureHold = false;
                  return;
              }
@@ -1344,12 +1323,6 @@ namespace SysDeck.UI{
                  finally { Interlocked.Exchange(ref _captureBusy, 0); }
              });
          }
-         private void EnsureOnTop() {
-             if (_captureHold) return;   // 截图让位中：别把自己推回最上层
-             if (!TopMost || Handle == IntPtr.Zero) return;
-             SetWindowPos(Handle, TopMostFlag, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
-             
-        }
          /// <summary>关掉还开着的详情面板（设置已经并进面板，不再有单独的设置弹窗）。</summary>
         private void ClosePopup() => CloseIsland();
          // ---------- 三种形态：主窗 / 小长条 / 任务栏球 ----------        
@@ -1575,7 +1548,6 @@ namespace SysDeck.UI{
              if (!ReferenceEquals(_ball, ball)) return;
              // 主窗已经在台面上（从球展开后用户又点了球）：只把主窗提到前面            
             if (Visible) {
-                 EnsureOnTop();
                  Activate();
                  return;
                  
@@ -1598,8 +1570,6 @@ namespace SysDeck.UI{
             // ShowWindow 默认会给托盘点击留 500ms 免收期；从球悬停展开不需要，            
             // 这里立刻清掉，保证展开后第一下点别处就能收回球。            
             _expandGraceUntil = DateTime.MinValue;
-             TopMost = _settings.TopMost;
-             EnsureOnTop();
              Render();
              EnsureBallWatch();
              _timer.Start();
@@ -1706,8 +1676,6 @@ namespace SysDeck.UI{
              if (_expanded.Width > 0 && _expanded.Height > 0) Bounds = _expanded;
              Show();
              ApplyControlLayout();
-             TopMost = HasChildWindows() ? false : _settings.TopMost;
-             EnsureOnTop();
              EnsureBallWatch();
              Render();
              
