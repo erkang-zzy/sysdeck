@@ -164,7 +164,7 @@ namespace SysDeck.UI
         private float _sliderVal;    // 拖动中的即时值：把手按这个画，不等配置回写，才跟手
 
         // ---------- 点面板外面立刻收 ----------
-        // 面板是 WS_EX_NOACTIVATE，压根不会被激活，所以收不到 Deactivate。
+        // 面板已改普通可激活窗；点外面收起仍用下面的轮询判据，不靠 Deactivate。
         // 一开始用的是 WH_MOUSE_LL 全局钩子：判定是对的，但每一次鼠标移动都要回一趟 UI 线程，
         // 鼠标划过面板就发粘、发卡。改成每 40ms 看一眼左键状态：没有任何全局钩子，
         // 开销可以忽略，慢于 40ms 的点击（人手极限也快不过这个）都抓得住。
@@ -186,7 +186,6 @@ namespace SysDeck.UI
             AutoScaleMode = AutoScaleMode.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
-            TopMost = true;              // 浮动面板：展开期间压在别的窗口上面
             Cursor = Cursors.Hand;
             Text = "系统状态";
 
@@ -273,14 +272,11 @@ namespace SysDeck.UI
         protected override float RadiusFor(Size size) =>
             Math.Min(11f * DpiScale, Math.Min(size.Width, size.Height) / 2f);
 
-        protected override bool ShowWithoutActivation => true;
-
         protected override CreateParams CreateParams
         {
             get
             {
                 var cp = base.CreateParams;
-                cp.ExStyle |= 0x08000000;   // WS_EX_NOACTIVATE：点按钮也不抢前台焦点
                 cp.ExStyle |= 0x00000080;   // WS_EX_TOOLWINDOW：不进 Alt+Tab
                 return cp;
             }

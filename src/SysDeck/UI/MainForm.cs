@@ -145,7 +145,7 @@ namespace SysDeck.UI{
             ;
              _trayMenu = BuildTrayMenu();
              _tray.ContextMenuStrip = _trayMenu;
-             _tray.DoubleClick += (_, _) => ToggleVisible();
+             _tray.DoubleClick += (_, _) => CollapseToMini();   // 双击托盘只展示小长条，不打开主窗
              // 点托盘图标时前台会短暂变成资源管理器，先给一段免收期，免得"点一下就缩回去"            
             _tray.MouseDown += (_, _) => _expandGraceUntil = DateTime.Now.AddMilliseconds(1200);
              _tray.BalloonTipClicked += (_, _) => ShowWindow();
@@ -1292,9 +1292,6 @@ namespace SysDeck.UI{
              if (GlassDialog.ModalOpen) return;   // 模态弹窗开着：别推 z 序盖住它
              Nudge(_mini);
              Nudge(_ball);
-             // 面板必须最后抬：它开着的时候要压在主窗上面，
-             // 主窗也是 topmost 且比它晚抬一次的话，开关就全被主窗盖住、点了没反应
-             Nudge(_island);
          }
          /// <summary>
          /// 截图让位：遮罩一压上来就停掉置顶重申，免得长条每 800ms 跳到遮罩上面，
@@ -1408,8 +1405,8 @@ namespace SysDeck.UI{
              panel.Show();
              if (panel.ClientSize != panel.DesignSize) panel.ClientSize = panel.DesignSize;
              panel.Location = Place(panel.Size);
-             // 主窗可能就压在下面：面板一出来就抬到 topmost 组最上面，不然开关点不到
-             Nudge(panel);
+             panel.BringToFront();
+             panel.Activate();   // 普通窗：打开即到普通层最前并拿焦点，不靠置顶硬推
              if (_mini is {
                  IsDisposed: false 
             }
