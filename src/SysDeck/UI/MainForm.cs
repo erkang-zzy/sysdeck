@@ -535,7 +535,7 @@ namespace SysDeck.UI{
              
         }
          public void ShowAbout() {
-             new NoticeForm("关于", $"SysDeck v{AppVersion}  ·  zzy/qx", "硬件监控 + 内存优化 + 缓存清理", "传感器：LibreHardwareMonitor (MPL-2.0)", "内存统计：Windows 性能计数器（PDH）").ShowTopMost(this);
+             new NoticeForm("关于", $"SysDeck v{AppVersion}  ·  zzy/qx", "硬件监控 + 内存优化 + 缓存清理", "传感器：LibreHardwareMonitor (MPL-2.0)", "内存统计：Windows 性能计数器（PDH）").ShowAndActivate(this);
              
         }
          /// <summary>        /// 退出前先问一句：动作面板里「退出」紧挨着「设置」，手滑点错就没得救了。        /// 确认框复用玻璃风格的 ConfirmForm，跟内存优化、缓存清理那边同一个皮。        /// </summary>
@@ -1902,7 +1902,7 @@ namespace SysDeck.UI{
          private void DownloadAndApply(UpdateInfo info) {
              _updateBusy = true;
              var notice = new NoticeForm("正在下载更新", "v" + info.Version + " · " + (info.Size / 1048576.0).ToString("0.0") + " MB", "下载完成后会自动重启，请不要手动关闭程序。");
-             notice.ShowTopMost(PickOwner());
+             notice.ShowAndActivate(PickOwner());
              ThreadPool.QueueUserWorkItem(_ => {
                  Directory.CreateDirectory(Updater.UpdateDir); var package = Updater.PackagePath; var ok = Updater.TryDownload(info, package, out var error); try {
                      BeginInvoke(new Action(() => {
@@ -1985,7 +1985,7 @@ namespace SysDeck.UI{
         }
          private void ShowNotice(string title, string lead, params string[] lines) {
              using var dialog = new NoticeForm(title, lead, lines);
-             dialog.TopMost = true;
+             dialog.Shown += (_, _) => GlassDialog.TryActivateAutomatically(dialog, "ShowNotice");
              GlassDialog.PushModal();
              try { dialog.ShowDialog(PickOwner()); }
              finally { GlassDialog.PopModal(); }

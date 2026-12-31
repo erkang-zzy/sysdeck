@@ -171,7 +171,7 @@ namespace SysDeck.UI
             if (selected.Count == 0)
             {
                 new NoticeForm("提示", "没有勾选可清理的项目", "请先点「扫描」，再勾选要清理的缓存。")
-                    .ShowTopMost(this);
+                    .ShowAndActivate(this);
                 return;
             }
 
@@ -229,7 +229,7 @@ namespace SysDeck.UI
                 lines.AddRange(skipped);
             }
 
-            new NoticeForm("清理完成", "缓存清理已经执行完毕", lines.ToArray()).ShowTopMost(this);
+            new NoticeForm("清理完成", "缓存清理已经执行完毕", lines.ToArray()).ShowAndActivate(this);
 
             _busy = false;
             SetButtonEnabled("scan", true);

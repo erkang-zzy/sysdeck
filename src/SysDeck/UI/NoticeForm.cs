@@ -56,19 +56,20 @@ namespace SysDeck.UI
         }
 
         /// <summary>
-        /// 置顶显示：内存页/缓存页跟随主窗 TopMost，非置顶的提示窗会被它们盖住；
-        /// 同时登记 ModalOpen 让置顶重申让路，否则 800ms 后二级页又被抬到提示窗上面。
-        /// 关闭时自动注销。所有 NoticeForm 都应走这里，不要直接 Show。
+        /// 普通窗显示 + 自动抢前台（P5）：不再自设 TopMost，保留 ModalOpen 登记让长条/球的置顶重申让路。
+        /// Show 抛异常时计数必须释放（try/catch），关闭时注销一次。所有 NoticeForm 都应走这里，不要直接 Show。
         /// </summary>
-        public NoticeForm ShowTopMost(IWin32Window owner)
+        public NoticeForm ShowAndActivate(IWin32Window owner)
         {
-            // 登记 ModalOpen：二级页参与 800ms 重申，不登记会被抬起的二级页盖住
-            TopMost = true;
+            if (owner is Control control) Invoker = control;
             GlassDialog.PushModal();
-            FormClosed += (_, _) => GlassDialog.PopModal();
-            Show(owner);
+            bool popped = false;
+            void PopOnce() { if (!popped) { popped = true; GlassDialog.PopModal(); } }
+            FormClosed += (_, _) => PopOnce();
+            try { Show(owner); }
+            catch { PopOnce(); throw; }
             BringToFront();
-            Activate();
+            TryActivateAutomatically(this, "NoticeForm");
             return this;
         }
 

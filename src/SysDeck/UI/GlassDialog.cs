@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace SysDeck.UI
@@ -58,6 +59,43 @@ namespace SysDeck.UI
 
         /// <summary>唤出本页的窗口（只作多屏居中基准，不建立 Owner 关系）。每次打开时由唤出方更新。</summary>
         internal Control? Invoker;
+
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+        [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int index);
+
+        /// <summary>
+        /// 自动弹页抢前台（P5）：尝试 + 读回 + 日志，不承诺 100%。
+        /// 禁钩子/注入/无限重试/TopMost 伪装焦点；失败页面照常显示，不关不藏不重试。
+        /// </summary>
+        internal static void TryActivateAutomatically(Form page, string entry)
+        {
+            if (page.IsDisposed || !page.Visible || page.Handle == IntPtr.Zero)
+            {
+                Core.Diag.Write($"[activate] entry={entry} page={page.GetType().Name} result=条件不满足（无效/未显示）");
+                return;
+            }
+            var fg = GetForegroundWindow();
+            uint fgThread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out _);
+            uint curThread = GetCurrentThreadId();
+            bool attached = false, attachOk = false, setOk;
+            if (fgThread != 0 && fgThread != curThread)
+            {
+                attached = true;
+                attachOk = AttachThreadInput(curThread, fgThread, true);
+                try { setOk = SetForegroundWindow(page.Handle); }
+                finally { if (attachOk) AttachThreadInput(curThread, fgThread, false); }
+            }
+            else setOk = SetForegroundWindow(page.Handle);
+            var readback = GetForegroundWindow();
+            string verdict = !setOk ? "API失败" : readback == page.Handle ? "激活成功" : "未确认";
+            int exStyle = GetWindowLong(page.Handle, -20);   // GWL_EXSTYLE，留证 NOACTIVATE 已清除
+            Core.Diag.Write($"[activate] entry={entry} page={page.GetType().Name} fg=0x{fg.ToInt64():X} fgThread={fgThread} curThread={curThread} attached={attached} attachOk={attachOk} setOk={setOk} readback=0x{readback.ToInt64():X} exStyle=0x{exStyle:X8} result={verdict}");
+        }
+
 
 
         protected string TitleText { get; }
