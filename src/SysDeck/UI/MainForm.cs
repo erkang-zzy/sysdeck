@@ -79,7 +79,6 @@ namespace SysDeck.UI{
          private MiniBar? _mini;
          /// <summary>游戏（全屏）检测：命中时把长条切成竖排 OSD 样式。</summary>
          private readonly GameWatcher _game;
-         private bool _dialogOpen;
          private DetailForm? _detailForm;
          private MemoryForm? _memoryForm;
          private CacheForm? _cacheForm;
@@ -94,6 +93,7 @@ namespace SysDeck.UI{
          private bool _leftDownPrev;
          private bool _rightDownPrev;
          private DateTime _expandGraceUntil = DateTime.MinValue;
+         private DateTime _hoverLeaveDeadline = DateTime.MinValue;   // 鼠标离开主窗+球的 500ms 收起截止，MinValue=未计时
          /// <summary>自检/截图模式：别因为前台是终端就把窗口收起来，否则没法出图。</summary>
          internal static bool TestMode;
          /// <summary>当前主页面是从任务栏小球点开的：拖离底边要改成收进小长条。</summary>
@@ -395,7 +395,6 @@ namespace SysDeck.UI{
          public void ShowSettingsPanel() => ToggleSettings();
          public void SetAutoStart(bool value) {
              Cursor = Cursors.WaitCursor;
-             _dialogOpen = true;
              try {
                  var ok = value ? AutoStart.Enable(Application.ExecutablePath) : AutoStart.Disable();
                  var actual = AutoStart.IsEnabledFresh();   // 开关路径查真值，不读刚写入的缓存自证
@@ -407,7 +406,6 @@ namespace SysDeck.UI{
                 }
                  
             } finally {
-                 _dialogOpen = false;
                  Cursor = Cursors.Default;
                  
             }
@@ -525,12 +523,10 @@ namespace SysDeck.UI{
         );
          /// <summary>        /// 子窗口非模态化：主窗口随时可拖动；只要有子窗口，主窗口就取消置顶，避免压住子窗口。        /// </summary>
          private void AttachChild(Form form, Action clearReference) {
-             _dialogOpen = true;
              // 二级页是普通可激活窗、不设 Owner；这里只登记关闭回调
              form.FormClosed += (_, _) => {
                  clearReference();
                  if (HasChildWindows()) return;
-                 _dialogOpen = false;
                  _timer.Start();
                  Sample();
                  
@@ -1563,10 +1559,8 @@ namespace SysDeck.UI{
              RelayoutWindow();
              ShowWindow();
              _fromBall = true;
-             // 记住来源：拖离底边要收成小长条            
-            // ShowWindow 默认会给托盘点击留 500ms 免收期；从球悬停展开不需要，            
-            // 这里立刻清掉，保证展开后第一下点别处就能收回球。            
-            _expandGraceUntil = DateTime.MinValue;
+             // 记住来源：拖离底边要收成小长条
+             // 球展开同样保留 ShowWindow 的 500ms 免收期（用户定）：展开瞬间鼠标还在球上，不误收
              Render();
              EnsureBallWatch();
              _timer.Start();
@@ -1618,6 +1612,7 @@ namespace SysDeck.UI{
              
         }
          private void PollMouseButtons() {
+             CheckHoverLifetime();
              var left = IsKeyDown(VkLeftButton);
              var right = IsKeyDown(VkRightButton);
              if ((left && !_leftDownPrev) || (right && !_rightDownPrev)) HandleOutsideClick(Cursor.Position);
@@ -1635,6 +1630,25 @@ namespace SysDeck.UI{
             }
              
         }
+         /// <summary>
+         /// 主窗悬停寿命（P2）：展开后 500ms 免收；之后鼠标离开主窗与托盘球两个独立矩形满 500ms，
+         /// 到期再读一次鼠标位置，仍在两窗之外才 CollapseToBall()。期间回到任一窗口取消计时。
+         /// 长条/二级页/设置面板不算"里面"；页面不随主窗关闭（P4）。模态弹窗开着时不收。
+         /// </summary>
+         private void CheckHoverLifetime() {
+             if (TestMode || !Visible || _dragging || GlassDialog.ModalOpen) { _hoverLeaveDeadline = DateTime.MinValue; return; }
+             if (_ball is not { IsDisposed: false, Visible: true } ball) { _hoverLeaveDeadline = DateTime.MinValue; return; }
+             var now = DateTime.Now;
+             if (now < _expandGraceUntil) { _hoverLeaveDeadline = DateTime.MinValue; return; }
+             var cursor = Cursor.Position;
+             if (Bounds.Contains(cursor) || ball.Bounds.Contains(cursor)) { _hoverLeaveDeadline = DateTime.MinValue; return; }
+             if (_hoverLeaveDeadline == DateTime.MinValue) { _hoverLeaveDeadline = now.AddMilliseconds(500); return; }
+             if (now < _hoverLeaveDeadline) return;
+             _hoverLeaveDeadline = DateTime.MinValue;
+             cursor = Cursor.Position;   // 到期再读一次，不无条件收
+             if (Bounds.Contains(cursor) || ball.Bounds.Contains(cursor)) return;
+             CollapseToBall();
+        }
          private void HandleOutsideClick(Point screenPoint) {
              if (TestMode) return;
              if (_ball is not {
@@ -1642,14 +1656,8 @@ namespace SysDeck.UI{
             }
             ) return;
              // 不是球状态就别收            
-            if (!Visible || _dialogOpen) return;
-             if (DateTime.Now < _expandGraceUntil) return;
-                          // 面板自己处理外面点击            
-            if (_island is {
-                 IsDisposed: false 
-            }
-            ) return;
-             // 详情面板也一样            
+            if (!Visible || GlassDialog.ModalOpen) return;   // 页面开着不挡收起（P4），模态弹窗开着才让路
+             if (DateTime.Now < _expandGraceUntil) return;            
             // 点在自己任何一个窗口上都算"里面"：主窗、球、长条、二级页、提示框            
             foreach (Form form in Application.OpenForms) {
                  if (!form.Visible) continue;
